@@ -7,7 +7,7 @@ MCP tool docstrings (`submit_publication_check` and `submit_reference_check`) ar
 to the Checker LLM; staged task-stop invariants are enforced at the tool boundary.
 """
 
-from typing import TYPE_CHECKING, TypedDict
+from typing import TYPE_CHECKING, NotRequired, TypedDict
 
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BaseModel
@@ -23,6 +23,7 @@ class PublicationCheck(TypedDict):
 
     approved: bool
     made_progress: bool
+    invalidate_measurements: NotRequired[bool]
     reason: str
 
 
@@ -38,6 +39,7 @@ async def submit_publication_check(
     reason: RequiredText,
     *,
     made_progress: bool = True,
+    invalidate_measurements: bool = False,
     exploration_id: RequiredText | None = None,
     task_stop: TaskStopConfirmation | None = None,
     checker: "CheckerAgent",
@@ -47,16 +49,21 @@ async def submit_publication_check(
     Pass `exploration_id` explicitly when reviewing a batch of candidates in the same turn (it may
     be omitted when reviewing a single candidate). Set `approved=False` (`made_progress=False`)
     when an evaluation leaked data, overfit, skipped invariants, misattributed a fixable bug as
-    mechanism saturation, or closed baseline `#0` without a runnable evaluation protocol, naming
-    the concrete fix in `reason`. When `approved=True`, set `made_progress=True` for verified
-    `mature` gains, clean zero-delta structural foundations, or rigorously bounded findings, and
-    include `task_stop` only when `valid` measurements satisfy an exact whole-task stop condition.
+    mechanism saturation, or closed baseline `#0` without a distortion-free evaluation ruler, naming
+    the concrete fix in `reason`; add `invalidate_measurements=True` whenever the recorded metrics
+    themselves are invalid (such as truncated requests/tokens, survivorship bias, or wrong binary
+    loaded) so they are marked `failed` and purged from leaderboards immediately. When
+    `approved=True`, set `made_progress=True` for verified `mature` gains, clean zero-delta
+    structural foundations, or rigorously bounded findings, and include `task_stop` only when
+    `valid` measurements satisfy an exact whole-task stop condition.
     """
     checker.require_tool_submission(submit_publication_check.__name__, allow_multiple=True)
     if (stop_reason := checker.workflow.task.stop_reason) is not None:
         raise ToolError(stop_reason)
     if not approved and task_stop is not None:
         raise ToolError("Cannot confirm task_stop while rejecting finalization (approved=False).")
+    if approved and invalidate_measurements:
+        raise ToolError("Set `invalidate_measurements=True` only when rejecting (`approved=False`).")
     target_id = checker.resolve_publication_review_id(exploration_id)
     if task_stop is not None:
         checker.stage_task_stop(target_id, task_stop)
@@ -65,6 +72,8 @@ async def submit_publication_check(
         made_progress=(made_progress if approved else False),
         reason=reason,
     )
+    if not approved and invalidate_measurements:
+        verdict["invalidate_measurements"] = True
     checker.record_publication_decision(target_id, verdict)
     return {
         "submitted": True,

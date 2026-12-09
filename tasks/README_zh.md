@@ -31,4 +31,4 @@ forersi --session sglang-throughput \
 
 | 任务 | 目标与验证方式 | 团队配置 |
 | --- | --- | --- |
-| [监督与改进 Inference 推理工作流](rsi-workflows/rsi-inference_zh.md) | 使用 `--workflow rsi-default` 将 `src/forersi/task_workflows/inference` 登记为初始 `#0`，结合内层真实运行记录排查共性流程短板，由 `Designer` 设计重构候选工作流、自动备份旧代码并跑通本地预检，由 `Supervisor` 独立审查并切换到任务会话实测，产出可直接传给 `--workflow <dir>` 复用的工作流目录 | 1 Designer（`high`）、1 跨厂商 Supervisor（`high`） |
+| [监督与改进 Inference 推理工作流](rsi-workflows/rsi-inference_zh.md) | 使用 `--workflow rsi-default` 将 `src/forersi/task_workflows/inference` 登记为初始 `#0`，由 `Supervisor` 结合内层原始运行记录统一完成流程重构、旧代码自动备份、`<3s` 本地预检与任务会话切换实测，再经独立 `Checker` 终审定稿，产出可直接传给 `--workflow <dir>` 复用的工作流目录 | 1 Supervisor（`high`）、1 跨厂商 Checker（`high`） |

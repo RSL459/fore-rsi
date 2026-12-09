@@ -1,0 +1,47 @@
+{#
+SPDX-License-Identifier: Apache-2.0
+SPDX-FileCopyrightText: Copyright contributors to the ForeRSI project
+#}
+
+{% if is_finish %}Audit `Supervisor`'s request to conclude the RSI workflow session (`action='finish'`) for task revision {{ revision }} (`{{ task_file }}`).{% else %}Independently audit candidate workflow `#{{ candidate.exploration_id }}` (`{{ candidate.name }}`) for `mature` promotion against task revision {{ revision }} (`{{ task_file }}`).{% endif %}
+
+- Active inner session: `{{ active_inner_session or "none" }}`
+{% if baseline_path %}- Baseline `#0` workflow directory: `{{ baseline_path }}`
+{% endif %}{% if stop_conditions %}- Declared whole-task `stop_conditions`: `{{ stop_conditions | list | tojson }}`
+{% endif %}{% if confirmed_stop_condition %}- `Supervisor` proposed `confirmed_stop_condition`: `{{ confirmed_stop_condition }}`
+{% endif %}{% if analysis_summary %}- `Supervisor` analysis summary: {{ analysis_summary }}
+{% endif %}{% if experiment_summary %}- `Supervisor` experiment summary: {{ experiment_summary }}
+{% endif %}{% if proposed_measurements %}- Proposed workflow measurements: `{{ proposed_measurements | tojson }}`
+{% endif %}{% if candidate %}
+Candidate metadata:
+- ID: `#{{ candidate.exploration_id }}` (`{{ candidate.name }}`), status=`{{ candidate.status }}`, parents={{ candidate.parent_exploration_ids }}
+- Candidate workflow directory: `{{ candidate.code_workspace_path }}`
+- Revision archive directory: `{{ archive_dir }}`
+{% if record_excerpt %}
+Candidate record excerpt (`{{ record_path }}`):
+~~~markdown
+{{ record_excerpt }}
+~~~
+{% endif %}{% if patch_excerpt %}
+Unified diff vs parent (`{{ patch_path }}` — open complete files in `{{ candidate.code_workspace_path }}` and upstream callers directly):
+~~~diff
+{{ patch_excerpt }}
+~~~
+{% endif %}{% endif %}{% if inner_snapshot %}
+Inner session snapshot: `{{ inner_snapshot | tojson }}`
+{% endif %}{% if inner_digest %}
+Inner session forensics digest: `{{ inner_digest | tojson }}`
+{% endif %}{% if profile_excerpt %}
+Workflow profile (`{{ profile_path }}`):
+~~~markdown
+{{ profile_excerpt }}
+~~~
+{% endif %}
+Workflow pool lineage:
+{% for item in pool_items %}- `#{{ item.exploration_id }}` `{{ item.name }}` (`{{ item.status }}`, parents={{ item.parent_exploration_ids }}, dir=`{{ item.code_workspace_path }}`){% if item.analysis_summary %} — {{ item.analysis_summary }}{% endif %}
+{% endfor %}
+
+Audit checklist before calling `{{ tool }}`:
+1. Open complete files inside {% if candidate %}`{{ candidate.code_workspace_path }}`{% else %}each `mature` workflow directory{% endif %} alongside upstream ForeRSI runtime callers: confirm cohesive owning-module design, zero dead/unreachable hooks across `run` / `resume` / `--reference` / `hot_switch`, compact resident prompts (`preflight_workflow_directory`), zero AST-linter bloat or hard-coded incident names, and clean `knowledge_base/` entries.
+2. Verify empirical inner-session ground truth (or documented offline replay when live hardware execution is not authorized in `{{ task_file }}`): check `workflow_cohorts`, raw inner `ExplorationPool` + `artifacts/`, and `ruler_and_protocol_forensics` to ensure zero un-invalidated survivorship-biased truncation leaders and genuine autonomous inner progress.
+3. Submit via `{{ tool }}(approved=..., reason=..., confirmed_stop_condition=...)` (setting `confirmed_stop_condition` only when `approved=true` and an exact declared string in `stop_conditions` is empirically satisfied).

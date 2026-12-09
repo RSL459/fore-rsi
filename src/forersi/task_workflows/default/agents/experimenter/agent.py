@@ -29,6 +29,7 @@ from forersi.workflow_runtimes.experiment_report import (
     EXPERIMENT_REPORT_MARKDOWN_FILENAME,
     ExperimentReport,
 )
+from forersi.workflow_runtimes.exploration_pool import ExplorationItem
 from forersi.workflow_runtimes.knowledge_base import record_knowledge_entry
 from forersi.workflow_runtimes.workgroup import Workgroup
 
@@ -308,8 +309,9 @@ class ExperimenterAgent(BaseAgent):
 
         primary = batch_entries[0] if batch_entries else menu_entries[0]
         menu_id_set = {
-            str(m["exploration_item"].exploration_id)  # type: ignore[attr-defined]
+            str(item.exploration_id)
             for m in menu_entries
+            if isinstance(item := m["exploration_item"], ExplorationItem)
         }
         current_prompt = self.workflow.render_role_prompt("experimenter/run_experiment.j2", {
             "task_file": self.workflow.task.current_revision_file,

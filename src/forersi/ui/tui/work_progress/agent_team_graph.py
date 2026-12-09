@@ -11,7 +11,7 @@ without hardcoding workflow-specific role topologies:
 - Column 1: primary upstream role pool (for example `explorers`, `supervisors`, or custom pools).
 - Bus (`x=77..83`): orthogonal collaboration wires connecting Column 1 and Column 2 whenever two
   pools share an active `#ID` node or publish an `active_links` handoff via `team_graph_metadata()`.
-- Column 2: partner/downstream role pool (for example `experimenters`, `designers`, or custom pools)
+- Column 2: partner/downstream role pool (for example `experimenters`, `checkers`, or custom pools)
   with live utilization, hardware leases, and `pool_queues` badges.
 """
 
@@ -891,7 +891,6 @@ class AgentTeamGraph(CanvasPanScrollView):
             "watchdogs": "巡检池",
             "supervisors": "监督池",
             "explorers": "探索池",
-            "designers": "设计池",
             "checkers": "审查池",
             "experimenters": "实验池",
         }
@@ -952,16 +951,16 @@ class AgentTeamGraph(CanvasPanScrollView):
                     if item_tag
                     else self.app.tr("Auditing publication batch…")
                 ),
+                "check_workflow": (
+                    self.app.tr("Auditing {item} publication…").format(item=item_tag)
+                    if item_tag
+                    else self.app.tr("Auditing workflow…")
+                ),
                 "review_workflow": self.app.tr("Cross-branch review…"),
                 "supervise_workflow": (
                     self.app.tr("Supervising {item}…").format(item=item_tag)
                     if item_tag
                     else self.app.tr("Supervising inner run…")
-                ),
-                "design_workflow": (
-                    self.app.tr("Designing {item}…").format(item=item_tag)
-                    if item_tag
-                    else self.app.tr("Designing workflow…")
                 ),
             }
             label = step_map.get(step) or (

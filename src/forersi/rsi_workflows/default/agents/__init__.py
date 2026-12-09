@@ -1,23 +1,21 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the ForeRSI project
 
-"""Role agents (`Coordinator`, `Designer`, `Supervisor`) for `DefaultRsiWorkflow`."""
+"""Role agents (`Coordinator`, `Supervisor`, `Checker`) for `DefaultRsiWorkflow`."""
 
+from .checker import CheckerAgent, WorkflowCheckDecision
 from .coordinator import CoordinatorAgent
-from .designer import DesignerAgent, DesignerSubmission
 from .supervisor import (
-    CandidateSettlement,
     SupervisionAction,
     SupervisionTurnDecision,
     SupervisorAgent,
 )
 
 __all__ = [
-    "CandidateSettlement",
+    "CheckerAgent",
     "CoordinatorAgent",
-    "DesignerAgent",
-    "DesignerSubmission",
     "SupervisionAction",
     "SupervisionTurnDecision",
     "SupervisorAgent",
+    "WorkflowCheckDecision",
 ]

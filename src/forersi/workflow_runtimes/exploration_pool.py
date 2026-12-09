@@ -15,7 +15,7 @@ import json
 import re
 import sqlite3
 import threading
-from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Generator, Iterator, Mapping, Sequence
 from contextlib import ExitStack, closing, contextmanager, suppress
 from dataclasses import dataclass
 from os import SEEK_END
@@ -976,6 +976,118 @@ class ExplorationPool:
                 write_private_text(progress, after)
                 undo.callback(write_private_text, progress, before)
         return updated
+
+    def invalidate_measurements(
+        self,
+        exploration_id: str,
+        reason: str,
+        *,
+        conditions: Collection[str] | None = None,
+    ) -> builtins.list[str]:
+        """Mark distorted `"valid"` or `"reference"` measurements on `exploration_id` as `"failed"`.
+
+        Called by `Watchdog` (`submit_watchdog_report`) or `Checker` (`submit_publication_check`)
+        whenever a recorded measurement violated completed-workload parity, suffered timeout/grace
+        truncation, or loaded the wrong binary—purging distorted numbers from `best_value`,
+        `best_reference_value`, near-winner excavation, and progress charts in one transaction
+        while preserving the raw reading inside `evidence` and `record.md`.
+
+        Write flow (atomic across SQLite and item files):
+            BEGIN IMMEDIATE --> rewrite matching `"valid"`/`"reference"` rows to `status="failed", value=None`
+                --> strip invalidated conditions from `adopted_conditions`
+                --> append audit note to `record.md` & rewrite `progress.md`
+                --> COMMIT --> fire `on_update`
+        """
+        clean_reason = " ".join(reason.split()).strip()
+        if not clean_reason:
+            raise ValueError("Measurement invalidation requires a non-empty reason.")
+        target_conds = (
+            {c.strip() for c in conditions if c and c.strip()}
+            if conditions is not None
+            else None
+        )
+
+        with self.write_transaction() as (database, undo):
+            item = self.fetch_item(database, exploration_id)
+            affected_conditions: list[str] = []
+
+            def invalidate_rows(
+                rows: Sequence[ExperimentMetricResult],
+            ) -> tuple[list[ExperimentMetricResult], bool]:
+                changed = False
+                rewritten: list[ExperimentMetricResult] = []
+                for row in rows:
+                    if row.status in ("valid", "reference") and (
+                        target_conds is None or row.condition in target_conds
+                    ):
+                        changed = True
+                        if row.condition not in affected_conditions:
+                            affected_conditions.append(row.condition)
+                        prior_val = (
+                            f"{row.value} {row.unit}".strip()
+                            if row.value is not None
+                            else row.status
+                        )
+                        tag = f"[invalidated {row.status} ({prior_val}): {clean_reason}]"
+                        ev = row.evidence or ""
+                        new_ev = ev if "[invalidated " in ev else f"{ev} {tag}".strip()
+                        rewritten.append(
+                            row.model_copy(
+                                update={
+                                    "status": "failed",
+                                    "value": None,
+                                    "evidence": new_ev,
+                                }
+                            )
+                        )
+                    else:
+                        rewritten.append(row)
+                return rewritten, changed
+
+            new_measurements, active_changed = invalidate_rows(item.measurements)
+            new_prior_evals: list[StageEvaluationRecord] = []
+            prior_changed = False
+            for stage_rec in item.prior_stage_evaluations:
+                stage_rows, stage_mod = invalidate_rows(stage_rec.measurements)
+                if stage_mod:
+                    prior_changed = True
+                    new_prior_evals.append(
+                        stage_rec.model_copy(update={"measurements": stage_rows})
+                    )
+                else:
+                    new_prior_evals.append(stage_rec)
+
+            if not active_changed and not prior_changed:
+                return []
+
+            affected_set = set(affected_conditions)
+            remaining_adopted = [
+                c for c in item.adopted_conditions if c not in affected_set
+            ]
+            updated = ExplorationItem.model_validate(
+                {
+                    **item.model_dump(),
+                    "exploration_id": exploration_id,
+                    "measurements": new_measurements,
+                    "prior_stage_evaluations": new_prior_evals,
+                    "adopted_conditions": remaining_adopted,
+                }
+            )
+            database.execute(UPDATE_EXPLORATION_SQL, row_values(updated))
+
+            directory = self.item_directory(exploration_id, updated.name)
+            cond_txt = ", ".join(f"`{c}`" for c in affected_conditions)
+            self.append_record_file(
+                directory / EXPLORATION_RECORD_FILENAME,
+                f"\n**Measurements invalidated to `failed` ({cond_txt}):** {clean_reason}\n",
+                undo,
+            )
+            progress = directory / PROGRESS_FILENAME
+            before, after = progress_markdown(item), progress_markdown(updated)
+            if before != after:
+                write_private_text(progress, after)
+                undo.callback(write_private_text, progress, before)
+        return affected_conditions
 
     def active_items_summary(self, *, exclude_id: str | None = None) -> builtins.list[dict[str, object]]:
         """Return compact read-only descriptors for in-flight pool items (`pending_confirmation`..`experimenting`).

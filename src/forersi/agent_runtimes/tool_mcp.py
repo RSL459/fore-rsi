@@ -15,7 +15,7 @@ from functools import cache, partial, update_wrapper
 from inspect import signature
 from pathlib import Path
 from secrets import token_urlsafe
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from forersi.utils.paths import write_private_text
 
@@ -26,7 +26,13 @@ if TYPE_CHECKING:
     from starlette.routing import Router
     from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-type AgentTool = Callable[..., Awaitable[dict[str, object]]]
+
+class AgentTool(Protocol):
+    """Bound async MCP tool callable exposing a stable function `__name__`."""
+
+    __name__: str
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Awaitable[Any]: ...
 
 __all__ = [
     "AgentTool",
@@ -181,7 +187,7 @@ class ToolMcpHost:
 
 
 def register_agent_tool(
-    tool: AgentTool,
+    tool: Callable[..., Awaitable[Any]],
     **dependencies: object,
 ) -> AgentTool:
     """Bind workflow-internal `dependencies` onto `tool` and strip them from its MCP schema.
@@ -191,7 +197,7 @@ def register_agent_tool(
     JSON input schema from `inspect.signature(tool)`, bound dependency parameters are removed so
     models only see arguments they are permitted to supply.
     """
-    registered_tool = partial(tool, **dependencies)
+    registered_tool: Any = partial(tool, **dependencies)
     update_wrapper(registered_tool, tool)
     public = signature(tool)
     registered_tool.__signature__ = public.replace(
@@ -201,7 +207,7 @@ def register_agent_tool(
             if parameter.name not in dependencies
         ]
     )
-    return registered_tool
+    return cast(AgentTool, registered_tool)
 
 
 def create_tool_mcp(tools: Sequence[AgentTool]) -> MCPServer:

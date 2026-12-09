@@ -202,8 +202,8 @@ Running on the same runtime as task sessions, `--workflow rsi-default` coordinat
 | Role | Responsibility |
 | --- | --- |
 | Coordinator | Clarifies workflow goals, validation tasks, and budgets, and responds to user input |
-| Designer | Designs role collaboration and edits candidate workflows in isolated workspaces |
-| Supervisor | Audits live task runs, reviews candidate workflows independently, and validates approved changes on real sessions |
+| Supervisor | Audits live task runs, designs and edits candidate workflows in isolated workspaces, and validates changes on real sessions |
+| Checker | Independently verifies candidate workflow code and measured inner-task outcomes before promotion or completion |
 
 Validated workflows can switch onto a running task session or run standalone via `forersi --workflow <dir>`.
 
@@ -220,7 +220,7 @@ When workflow iteration uncovers broadly useful capabilities, humans and agents 
 | --- | --- |
 | `default` | General-purpose five-role workflow for software engineering, algorithm design, and research tasks |
 | `inference` | Inference optimization workflow tailored to a target model, accelerator, and workload across kernels, scheduling, memory management, and communication |
-| `rsi-default` | Three-role workflow for creating, supervising, and refining task workflows into reusable workflow directories |
+| `rsi-default` | Three-role workflow (`Coordinator`, `Supervisor`, `Checker`) for creating, supervising, and refining task workflows into reusable workflow directories |
 | `<dir>` or `<file.py>` | Custom or refined workflow loaded from a local directory, Python file, or `module:ClassName` target; see [Custom Workflows](docs/workflows.md) |
 
 ## Documentation

@@ -77,7 +77,7 @@ flowchart TD
 1. 任务发布与在线修订：`CoordinatorAgent` 发布首个 `TaskRevision`（`runtime/task/revision_1.json`）后，探索、实验、巡检与报告子流程同时启动。后续若修改了目标或约束，系统实时通知在岗成员；若仅调整并发配额、设备池或预算，则写入成员收件箱供下一轮读取，不打断在跑实验。
 2. 基线建立、并行探索与对话暂存：开局先由首名 `Explorer` 迁入兼容的 `--reference` 最强节点作为 `#0`，或编写 `shared/target_profile.md` 并测量 `#0`（`#0` 定稿前至多开启 2 名探路 `Explorer`，定稿后放开全部配额）。每个新节点以干净对话启动，读取 `explorations/frontier_brief.md`、`shared/` 与 `knowledge_base/*/index.md` 后在 `workspaces/<id>-<name>` 实现单一核心机制；提交 `experiment_spec` 后暂存该节点的对话（`stash_conversation("node-<id>")`）并立即腾出槽位，待实验完成后恢复原对话结项。未达标分支（`publish=false`）由 `Explorer` 自行结项并归档 `workspace.patch`（仍保持任一单项最好成绩的分支保留代码目录）；申请晋级 `mature`（`publish=true`）与任务结项由 `Checker` 终审。
 3. 选单认领实验、启动前直退与前段止损：`Explorer` 只描述实验需求，具体命令拼装、耗时预估、热环境复用与卡位隔离统一由 `Experimenter` 负责。`Experimenter` 对照完整待测队列、指标上限与热实例自主选单：重复或父节点已证伪的方案直接退回退役（`retire=true`）；编译或启动报错尚未跑出指标的直接退回原作者热对话修复（`retire=false`）；正常运行的实验在前段若已崩溃或明显落后于当前最好水平，立即提前终止并反馈原因。
-4. 实时报告与按异常唤醒的巡检：存储更新时自动刷新 `report.md`、`explorations/frontier_brief.md` 与趋势图。`Watchdog` 在 `#0` 和首批节点结项后做首次现场核查，之后按测量异常、连续崩溃、低设备利用率或自定间隔唤醒，直接查阅完整改动代码与对话记录、执行诊断命令、调度合并方向并精简知识库。
+4. 实时报告与按异常唤醒的巡检：存储更新时自动刷新 `report.md`、`explorations/frontier_brief.md` 与趋势图。`Watchdog` 在 `#0` 和首批节点结项后做首次现场核查，之后按测量异常、连续崩溃、低设备利用率或自定间隔唤醒，直接查阅完整改动代码与对话记录、执行诊断命令、通过 `invalidate_measurements` 将截断失真或错跑二进制的测量记录立即作废为 `failed`（`value=None`）、调度合并方向并精简知识库。
 
 ## 内置 Inference 推理工作流
 
@@ -99,7 +99,7 @@ forersi --session sglang-throughput \
 
 ## 内置 `rsi-default` 工作流与目录加载
 
-`DefaultRsiWorkflow`（`workflow_name = "rsi-default"`，位于 `forersi/rsi_workflows/default/`）在同一套运行时底座上提供第二层工作流构建、实时监督与持续改进闭环，按 `agents/{coordinator,designer,supervisor}/` 与 `subflows/` 组织为三角色分工：
+`DefaultRsiWorkflow`（`workflow_name = "rsi-default"`，位于 `forersi/rsi_workflows/default/`）在同一套运行时底座上提供第二层工作流构建、实时监督与持续改进闭环，按 `agents/{coordinator,supervisor,checker}/` 与 `subflows/` 组织为三角色分工：
 
 ```bash
 # 监督任务会话并持续改进 inference 工作流
@@ -116,9 +116,9 @@ forersi --session sglang-next \
   --task tasks/task-workflows/inference-optimization/sglang-throughput_zh.md
 ```
 
-- 零空闲 Token 监听与一手对话诊断：已有起始工作流时由 `Supervisor` 调用 `register_baseline_workflow` 快照登记 `#0` 并写入 `shared/workflow_profile.md`；无起始工作流时派发 `D1`（`parent_exploration_ids=[]`）交由 `Designer` 从零搭建首版 `#0`。轮次间隔内，`InnerSessionMonitor` 在本地监听内层落盘事件而不消耗模型 Token，对 `Designer` 提审、钩子报错、热挂载回退和内层退出即时唤醒，对常规节点结算与巡查报告按节流间隔合并唤醒，并注入各角色 `agent_conversations` 对话路径与运行统计，供 `Supervisor` 直接核查内层原始 `transcript.jsonl` 与完整源码。
-- 持续架构记忆、本地预检与独立审查：`Designer` 在跨设计单（`D1..Dn`）和审查返工过程中保持同一连续热会话（仅在接近上下文窗口阈值时轮转），直接查阅内层 `transcript.jsonl` 与 ForeRSI 上游调用链，理顺角色协作流程与目录分层后在 `workspaces/<id>-<name>/` 中完成重构，用 Python 运行 `forersi.preflight_workflow_directory`（检查静态未定义符号、知识库格式、Jinja2 `{% extends %}` 块名与 `StrictUndefined` 渲染、提示词字数变化、热挂载及历史节点 `validate_*` 回放），再调用 `submit_workflow_candidate` 提交并自动备份 `explorations/<id>-<name>/archive/rev-<k>/` 与 `workspace.patch`。`Supervisor` 通过 `review_workflow_candidate` 独立核验流程设计、调用链可达性与通用性，实跑验证有效后通过 `submit_supervision_turn(action='settle_candidate')` 晋级 `mature`。
-- 不干预内层业务的生命周期操控与平滑切换：`Supervisor` 仅在会话与工作流边界操控内层运行——直接用 `forersi run --detach` 启动内层会话，向 `<inner>/runtime/.workflow-switch` 写入目录路径完成热切换（旧工作流自动备份至 `runtime/workflow_archive/`，在途分支按原快照收尾，报错自动回退），或通过 `forersi stop` + `forersi resume --detach --workflow <dir>` 重载完整工作流类——不在场外替内层做业务微操，确保每个 `mature` 工作流目录通过 `forersi --workflow <dir>` 独立运行时表现完全一致。`Work progress` 会在每个工作流节点上直接展示其关联的下辖任务会话。
+- 零空闲 Token 监听与一手对话诊断：已有起始工作流时由 `Supervisor` 调用 `register_baseline_workflow` 快照登记 `#0` 并写入 `shared/workflow_profile.md`；无起始工作流时直接在 `workspaces/` 下编写首版并通过 `save_workflow_candidate(parent_exploration_ids=[], ...)` 登记 `#0`。轮次间隔内，`InnerSessionMonitor` 在本地监听内层落盘事件而不消耗模型 Token，对测量异常（`measurement_anomaly_detected`）、钩子报错、热挂载回退和内层退出零延迟即时唤醒，对常规节点结算、未固化的单工况胜出与巡查报告按节流间隔合并唤醒，并注入各角色 `agent_conversations` 对话路径与运行统计，供 `Supervisor` 直接核查内层原始 `transcript.jsonl`、评测产物与完整源码。
+- 统一连续架构演进、`<3s` 预检与独立 `Checker` 终审：`Supervisor` 在跨轮诊断与工作流迭代中保持同一连续热会话（仅在接近上下文窗口阈值时轮转），直接查阅内层对话、评测脚本、完整模块与上游调用链，在 `workspaces/<id>-<name>/` 中完成模块化重构后调用 `save_workflow_candidate`，自动执行 `<3s` `preflight_workflow_directory`（`ruff` 未定义符号与语法检查、`ty` 属性与调用签名检查、知识库校验、Jinja2 `{% extends %}` 块名与 `StrictUndefined` 渲染、常驻提示词字数变化、热挂载及历史节点 `validate_*` 回放）并快照备份 `explorations/<id>-<name>/archive/rev-<k>/` 与 `workspace.patch`。证伪草稿由 `Supervisor` 直接淘汰（`action='retire_candidate'`）；申请晋级 `mature`（`action='promote_candidate'`）或结束会话（`action='finish'`）时则按需唤醒独立 `Checker`（优先选用不同厂商模型并在每次终审前重置会话），核验完整候选文件、对称路径、零静态 AST 扫描堆砌以及内层无截断幸存者偏差的真实突破后方可定稿。
+- 不干预内层业务的生命周期操控与平滑切换：`Supervisor` 仅在会话与工作流边界操控内层运行——直接用 `forersi run --detach` 启动内层会话，向 `<inner>/runtime/.workflow-switch` 写入目录路径完成热切换（旧工作流自动备份至 `runtime/workflow_archive/`，在途分支按原快照收尾，报错自动回退），通过 `forersi stop` + `forersi resume --detach --workflow <dir>` 重载完整工作流类，或在内层探索池已被失真标尺污染时停旧开新（仅通过 `--reference` 继承经核实的干净节点）——不在场外替内层做业务微操，确保每个 `mature` 工作流目录通过 `forersi --workflow <dir>` 独立运行时表现完全一致。`Work progress` 会在每个工作流节点上直接展示其关联的下辖任务会话。
 
 ## 编写自定义工作流
 

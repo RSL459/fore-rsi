@@ -552,7 +552,6 @@ def agent_sort_key(agent_name: str) -> tuple[int, str, int]:
         "coordinator": 0,
         "supervisor": 1,
         "watchdog": 1,
-        "designer": 2,
         "explorer": 2,
         "checker": 3,
         "experimenter": 4,

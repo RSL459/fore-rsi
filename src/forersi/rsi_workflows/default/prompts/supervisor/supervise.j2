@@ -3,43 +3,32 @@ SPDX-License-Identifier: Apache-2.0
 SPDX-FileCopyrightText: Copyright contributors to the ForeRSI project
 #}
 
-Run clinical supervision, candidate review, & inner lifecycle turn for task revision {{ revision }} (`{{ task_file }}`).
+Run workflow supervision, upstream refactoring, & inner lifecycle turn for task revision {{ revision }} (`{{ task_file }}`).
 - Wake reasons (investigate these first): `{{ wake_reasons | list | tojson }}`
 - Active inner session: `{{ active_inner_session or "none" }}` (managed: `{{ managed_inner_sessions | list | tojson }}`)
 - Candidate under live observation: `{{ ("#" ~ observing_candidate_id) if observing_candidate_id else "none" }}`
-{% if stop_conditions %}- Declared whole-task `stop_conditions`: `{{ stop_conditions | list | tojson }}`
+{% if baseline_path is defined and baseline_path %}- Baseline `#0` directory: `{{ baseline_path }}`
+{% endif %}{% if stop_conditions %}- Declared whole-task `stop_conditions`: `{{ stop_conditions | list | tojson }}`
 {% endif %}{% if inner_snapshot %}- Inner session snapshot: `{{ inner_snapshot | tojson }}`
 {% endif %}{% if inner_digest %}- Inner session progress and diagnostics (progress vs `#0` & strongest node, `unbanked_condition_winners`, `retired_submetric_wins`, `ruler_and_protocol_forensics` including `measurement_anomalies` & `survivorship_polluted_leaders`, `multi_stage_screen_rate`, `workflow_cohorts`, role cost/utilization, and `agent_conversations` transcript paths): `{{ inner_digest | tojson }}`
-{% endif %}{% if design_orders %}- `Designer` orders (`D1..Dn`): `{{ design_orders | tojson }}`
-{% endif %}{% if approved_candidates %}- Approved candidates ready for Bash deployment (`forersi run --detach`, `runtime/.workflow-switch`, or `forersi resume --detach --workflow <dir>`) or offline `settle_candidate`: {% for it in approved_candidates %}`#{{ it.exploration_id }}` (`{{ it.name }}`, dir=`{{ it.code_workspace_path }}`){% if not loop.last %}, {% endif %}{% endfor %}
 {% endif %}{% if budget_status %}- Outer session budget telemetry: `{{ budget_status | tojson }}`
 {% endif %}{% if feedback %}
-Immediate operator or `Designer` notice:
+Immediate operator or `Checker` audit notice:
 {{ feedback }}
-{% endif %}{% if pending_review_bundles %}
-Candidates submitted by `Designer` awaiting your `review_workflow_candidate` audit BEFORE ending this turn:
-{% for bundle in pending_review_bundles %}- `#{{ bundle.candidate.exploration_id }}` `{{ bundle.candidate.name }}` (dir=`{{ bundle.candidate.code_workspace_path }}`, parents={{ bundle.candidate.parent_exploration_ids }}, archive=`{{ bundle.archive_dir }}`, patch=`{{ bundle.patch_path }}`)
-{% if bundle.record_excerpt %}  Record excerpt (`{{ bundle.record_path }}`):
-~~~markdown
-{{ bundle.record_excerpt }}
-~~~
-{% endif %}{% if bundle.patch_excerpt %}  Unified diff excerpt (`{{ bundle.patch_path }}`):
-~~~diff
-{{ bundle.patch_excerpt }}
-~~~
-{% endif %}{% endfor %}{% endif %}
+{% endif %}
 Current workflow revisions in `ExplorationPool`:
 {% if pool_items %}{% for item in pool_items %}- `#{{ item.exploration_id }}` `{{ item.name }}` (`{{ item.status }}`, parents={{ item.parent_exploration_ids }}, dir=`{{ item.code_workspace_path }}`){% if item.experiment_summary %} — {{ item.experiment_summary }}{% endif %}
-{% endfor %}{% else %}- `(awaiting Designer cold-start #0)`
+{% endfor %}{% else %}- `(empty — register #0 via register_baseline_workflow or cold-start save_workflow_candidate)`
 {% endif %}{% if profile_excerpt %}
 Current `{{ profile_path }}` excerpt:
 ~~~markdown
 {{ profile_excerpt }}
 ~~~
 {% endif %}{% block extra_supervise_context %}{% endblock %}
-1. Review every pending `Designer` candidate (`review_workflow_candidate`): read complete modified/new files in the candidate directory alongside `workspace.patch` and upstream ForeRSI runtime callers/Pydantic models. Verify that the candidate upgrades actual research/measurement throughput (ruler & completed-work `"valid"` integrity, `<60s` single-component ablation & canonical harness discipline, immediate `mature` banking of verified wins, and `explorer_quota_cap` / `effective_team_roles` flow balance) rather than dumping sprawling static AST/regex linters that false-positive on valid Python idioms or inherited multi-parent files; confirm call-site reachability across symmetric paths (`run`/`resume`/`--reference`/`hot_switch`), compact `per_role_prompt_deltas`, and `rejected_mature_count == 0`. Request rework (`approved=False`) when any gap exists, or approve (`approved=True`) and deploy immediately via Bash (`forersi run --detach`, `printf '%s\n' "<dir>" > outputs/<inner>/runtime/.workflow-switch`, or drained `forersi resume --detach --session <inner> --workflow "<dir>"`).
-2. Audit the inner session from primary `transcript.jsonl` trajectories, full workspace modules, and raw benchmark outputs without out-of-band coaching: inspect `ruler_and_protocol_forensics` (`measurement_anomalies` & `survivorship_polluted_leaders`), `unbanked_condition_winners`, `multi_stage_screen_rate`, role spend skew, and `agent_conversations` transcripts directly. Roll back to `#0` / prior `mature` / `runtime/workflow_archive/` if post-switch velocity or cost regresses, and dispatch `dispatch_design_order` (re-anchoring on clean `['0', '<prev_id>']` when patches accumulate) whenever Layer 1 lacks fast component ablation, suffers evaluation truncation/probe defects, fails to bank `mature` stepping stones, or misallocates `Explorer` vs `Experimenter` capacity.
-3. Write a concise, plain-language Markdown report to `{{ review_path }}` (stating actual settled nodes, metric deltas, hardware utilization, transcript/conversation health, and remaining gaps—never repeating unchanged preflight constants or inventing buzzwords) and commit via `{{ tool }}` (passing `active_inner_session`, any deployed `observing_candidate_id`, and `next_check_after_seconds` matched to benchmark duration and remaining `time_budget`):
-   - `action='observe'`: continue zero-LLM reactive monitoring while inner cohorts or `Designer` orders execute;
-   - `action='settle_candidate'`: settle `candidate_id` as `settlement='mature'` once post-switch `workflow_cohorts` (or verified offline replay, or cold-start `#0` trial baseline) confirm expected role behavior, zero defect recurrence across primary and symmetric paths, and full-condition non-regression—or `settlement='retired'` when falsified/regressed;
-   - `action='finish'`: conclude once at least one `Designer`-built `mature` workflow directory has empirically closed the root-cause gaps across primary and symmetric paths and compacted durable lessons into `knowledge_base/` (setting `confirmed_stop_condition` only when an exact string in `stop_conditions` holds).
+1. Audit the inner session and any `Checker` rework notice from primary evidence: open `transcript.jsonl` slices (`agent_conversations`), full workspace/workflow modules and callers, and raw benchmark `artifacts/`. Inspect `ruler_and_protocol_forensics` (`measurement_anomalies` & `survivorship_polluted_leaders`), `unbanked_condition_winners`, `multi_stage_screen_rate`, and role spend vs hardware utilization directly.
+2. Refactor upstream workflow mechanisms cleanly when gaps or `Checker` findings appear: edit or create a candidate directory under `{{ workspaces_directory }}` (re-anchoring on clean `['0', '<mature_id>']` when patches accumulate, sweeping symmetric paths across `run`/`resume`/`--reference`/`hot_switch`, and keeping `per_role_prompt_deltas` compact), call `{{ save_tool | default("save_workflow_candidate") }}` to verify `<3s` preflight + `historical_replay` and snapshot `archive/rev-<k>/` + `workspace.patch`, and deploy via Bash (`forersi run --detach`, `printf '%s\n' "<dir>" > outputs/<inner>/runtime/.workflow-switch`, `forersi stop` + `forersi resume --detach --workflow "<dir>"`, or a clean inner relaunch when the old pool was ruler-poisoned). Roll back to `#0` / prior `mature` / `runtime/workflow_archive/` immediately if post-switch velocity or cost regresses.
+3. Write a concise, plain-language Markdown report to `{{ review_path }}` (stating actual settled nodes, metric deltas, hardware utilization, transcript health, and concrete workflow changes) and commit via `{{ tool }}` (passing `active_inner_session`, any deployed `observing_candidate_id`, and `next_check_after_seconds` matched to benchmark duration and remaining `time_budget`):
+   - `action='observe'`: continue zero-LLM reactive monitoring while inner cohorts execute;
+   - `action='retire_candidate'`: retire a falsified or superseded `candidate_id` directly (archiving its code and diff before workspace reclamation);
+   - `action='promote_candidate'`: submit `candidate_id` for independent `Checker` audit to settle as `'mature'` once post-switch `workflow_cohorts` (or verified offline replay when no live cluster run is authorized) confirm expected role behavior, zero defect recurrence across primary and symmetric paths, and full-condition non-regression;
+   - `action='finish'`: request independent `Checker` audit to conclude once at least one authored or refined `'mature'` workflow directory has closed the root-cause gaps and compacted durable lessons into `knowledge_base/` (setting `confirmed_stop_condition` only when an exact string in `stop_conditions` holds).

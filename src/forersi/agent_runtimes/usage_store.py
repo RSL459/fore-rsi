@@ -54,7 +54,6 @@ MEMBER_ENTRY_RE = re.compile(r"^member-([0-9a-f]+)-([0-9a-f]+)(?:\.(.+))?$")
 AGENT_NUMBER_SUFFIX_RE = re.compile(r"-(\d+)$")
 BUILTIN_ROLE_NAMES: dict[str, str] = {
     "coordinator": "Coordinator",
-    "designer": "Designer",
     "supervisor": "Supervisor",
     "explorer": "Explorer",
     "checker": "Checker",
@@ -445,12 +444,12 @@ def infer_role_name(agent_name: str, role_lookup: Mapping[str, str]) -> str:
 
 
 def workgroup_rank(workgroup_name: str) -> int:
-    """Order `global` (`0`), `supervisors`/`watchdogs` (`1`), `designers`/`explorers` (`2`), `checkers` (`3`), and `experimenters` (`4`)."""
+    """Order `global` (`0`), `supervisors`/`watchdogs` (`1`), `explorers` (`2`), `checkers` (`3`), and `experimenters` (`4`)."""
     if workgroup_name == WorkflowConfig.GLOBAL_WORKGROUP_NAME:
         return 0
     if workgroup_name in ("supervisors", "watchdogs"):
         return 1
-    if workgroup_name in ("designers", "explorers"):
+    if workgroup_name == "explorers":
         return 2
     if workgroup_name == "checkers":
         return 3

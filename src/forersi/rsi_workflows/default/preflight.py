@@ -25,11 +25,12 @@ import math
 import shutil
 import subprocess
 import symtable
+import sys
 import tempfile
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from jinja2 import Environment, nodes
 
@@ -120,7 +121,7 @@ async def preflight_workflow_directory(
 ) -> dict[str, object]:
     """Run deterministic load, `ruff` undefined-name, `StrictUndefined` template, hook, & replay checks.
 
-    Called either as an MCP tool by `Designer` / `Supervisor` (`caller` bound) or directly from
+    Called either as an MCP tool by `Supervisor` / `Checker` (`caller` bound) or directly from
     Python verification scripts (`caller=None`). Never invokes external LLM APIs or mutates
     `workflow_dir` or `replay_session_path`.
 
@@ -208,14 +209,16 @@ async def preflight_workflow_directory(
             prompt_chars, render_issues = measure_resident_prompts(target_path, instance)
             issues.extend(render_issues)
             if is_default_subclass:
+                def_inst = cast(DefaultWorkflow, instance)
+                def_cls = cast(type[DefaultWorkflow], workflow_cls)
                 step_templates_verified, step_issues = smoke_render_default_step_templates(
-                    instance, scratch  # type: ignore[arg-type]
+                    def_inst, scratch
                 )
                 issues.extend(step_issues)
                 hook_issues, overlay_compatible = verify_default_hooks_and_overlay(
                     target_path,
-                    workflow_cls,  # type: ignore[arg-type]
-                    instance,  # type: ignore[arg-type]
+                    def_cls,
+                    def_inst,
                     scratch,
                     allow_overlay=is_strict_default_subclass,
                 )
@@ -278,7 +281,7 @@ async def preflight_workflow_directory(
 
 
 def check_python_tree_with_ruff(target_path: Path) -> tuple[int, list[str]]:
-    """Run `ruff check --select E9,F821,F822,F823` when available, falling back to `ast` + `symtable`."""
+    """Run `ruff` (`E9,F821,F822,F823` or `ast`+`symtable` fallback) plus `ty` attribute/call checks."""
     py_files = [
         p
         for p in sorted(target_path.rglob("*.py"))
@@ -287,6 +290,7 @@ def check_python_tree_with_ruff(target_path: Path) -> tuple[int, list[str]]:
     if not py_files:
         return 0, []
 
+    issues: list[str] | None = None
     ruff_bin = shutil.which("ruff")
     if ruff_bin is not None:
         proc = subprocess.run(
@@ -295,6 +299,8 @@ def check_python_tree_with_ruff(target_path: Path) -> tuple[int, list[str]]:
                 "check",
                 "--no-cache",
                 "--isolated",
+                "--target-version",
+                "py313",
                 "--select",
                 "E9,F821,F822,F823",
                 "--output-format",
@@ -310,7 +316,7 @@ def check_python_tree_with_ruff(target_path: Path) -> tuple[int, list[str]]:
         if proc.stdout.strip().startswith("["):
             with suppress(json.JSONDecodeError):
                 diagnostics = json.loads(proc.stdout)
-                issues: list[str] = []
+                parsed_issues: list[str] = []
                 for item in diagnostics:
                     if not isinstance(item, dict):
                         continue
@@ -324,20 +330,67 @@ def check_python_tree_with_ruff(target_path: Path) -> tuple[int, list[str]]:
                     row = loc.get("row", "?") if isinstance(loc, dict) else "?"
                     code = item.get("code") or "ERR"
                     msg = item.get("message") or "Python diagnostic failure"
-                    issues.append(f"{rel}:{row} [{code}]: {msg}")
-                return len(py_files), issues
+                    parsed_issues.append(f"{rel}:{row} [{code}]: {msg}")
+                issues = parsed_issues
 
-    issues = []
-    for py_file in py_files:
-        rel = py_file.relative_to(target_path).as_posix()
-        try:
-            source = py_file.read_text(encoding="utf-8")
-            tree = ast.parse(source, filename=rel)
-        except SyntaxError as error:
-            issues.append(f"{rel}:{error.lineno} [E999]: {error.msg}")
-            continue
-        issues.extend(find_undefined_symbols_stdlib(source, rel, tree))
+    if issues is None:
+        issues = []
+        for py_file in py_files:
+            rel = py_file.relative_to(target_path).as_posix()
+            try:
+                source = py_file.read_text(encoding="utf-8")
+                tree = ast.parse(source, filename=rel)
+            except (OSError, SyntaxError) as error:
+                lineno = getattr(error, "lineno", 1) or 1
+                msg = getattr(error, "msg", str(error))
+                issues.append(f"{rel}:{lineno} [E999]: {msg}")
+                continue
+            issues.extend(find_undefined_symbols_stdlib(source, rel, tree))
+
+    if not issues:
+        issues.extend(check_python_tree_with_ty(target_path))
     return len(py_files), issues
+
+
+def check_python_tree_with_ty(target_path: Path) -> list[str]:
+    """Run `ty check` for missing attributes and call-signature errors when `ty` is on `PATH`."""
+    ty_bin = shutil.which("ty")
+    if ty_bin is None:
+        return []
+    proc = subprocess.run(
+        [
+            ty_bin,
+            "check",
+            "--python",
+            sys.executable,
+            "--output-format",
+            "concise",
+            "--ignore",
+            "unresolved-import",
+            str(target_path),
+        ],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    enforced_rules = (
+        "error[missing-attribute]",
+        "error[unresolved-attribute]",
+        "error[unresolved-reference]",
+        "error[missing-argument]",
+        "error[unknown-argument]",
+        "error[too-many-positional-arguments]",
+    )
+    issues: list[str] = []
+    root_prefix = target_path.resolve().as_posix() + "/"
+    for line in proc.stdout.splitlines():
+        if not any(tag in line for tag in enforced_rules):
+            continue
+        cleaned = line.strip().removeprefix(root_prefix)
+        issues.append(cleaned)
+    return issues
 
 
 def find_undefined_symbols_stdlib(source: str, filename: str, tree: ast.Module) -> list[str]:
@@ -367,10 +420,10 @@ def find_undefined_symbols_stdlib(source: str, filename: str, tree: ast.Module) 
                 if isinstance(sub, (ast.Import, ast.ImportFrom)):
                     for alias in sub.names:
                         defined_globals.add(alias.asname or alias.name.split(".", 1)[0])
-                elif isinstance(
-                    sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.TypeAlias)
-                ):
+                elif isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                     defined_globals.add(sub.name)
+                elif isinstance(sub, ast.TypeAlias):
+                    defined_globals.add(sub.name.id)
                 elif isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store):
                     defined_globals.add(sub.id)
 
@@ -509,7 +562,7 @@ def replay_workflow_on_session(
 
     db_file = resolved / EXPLORATIONS_DIR_NAME / EXPLORATION_DB_FILENAME
     if is_default_family_class(type(instance)) and db_file.is_file():
-        def_inst: DefaultWorkflow = instance  # type: ignore[assignment]
+        def_inst = cast(DefaultWorkflow, instance)
         pool = ExplorationPool(resolved, read_only=True)
         items = [it for it in pool.list() if it.exploration_id and it.exploration_id != BASELINE_ID]
         replayed = 0
@@ -707,7 +760,7 @@ def compile_candidate_templates(
     prompts_dir = (target_path / "prompts").resolve()
     if not prompts_dir.is_dir():
         return [], []
-    search_dirs = list(getattr(instance, "prompts_dirs", ()))
+    search_dirs: list[Path] = [Path(p) for p in getattr(instance, "prompts_dirs", ())]
     if prompts_dir not in search_dirs:
         search_dirs.insert(0, prompts_dir)
     env = build_jinja_environment(search_dirs)
@@ -775,25 +828,29 @@ def measure_resident_prompts(
     counts: dict[str, int] = {}
     issues: list[str] = []
     if is_default_family_class(type(instance)):
-        pool = instance.exploration_pool
-        default_ctx = {
-            "exploration_database": pool.database_path.resolve(),
-            "shared_cache": instance.shared_cache,
-            "workgroup_name": "checkers",
-        }
-        for rel_name, role_name in DEFAULT_SYSTEM_TEMPLATES:
-            try:
-                rendered = instance.render_role_prompt(  # type: ignore[attr-defined]
-                    rel_name,
-                    {**default_ctx, "role_name": role_name},
-                )
-                counts[rel_name] = len(rendered)
-            except Exception as error:  # noqa: BLE001 -- capture candidate Jinja render faults.
-                issues.append(f"System prompt render failed for {rel_name}: {error}")
-        return counts, issues
+        pool = getattr(instance, "exploration_pool", None)
+        render_default_fn = getattr(instance, "render_role_prompt", None)
+        if isinstance(pool, ExplorationPool) and callable(render_default_fn):
+            default_ctx = {
+                "exploration_database": pool.database_path.resolve(),
+                "shared_cache": instance.shared_cache,
+                "workgroup_name": "checkers",
+            }
+            for rel_name, role_name in DEFAULT_SYSTEM_TEMPLATES:
+                try:
+                    rendered = str(
+                        render_default_fn(
+                            rel_name,
+                            {**default_ctx, "role_name": role_name},
+                        )
+                    )
+                    counts[rel_name] = len(rendered)
+                except Exception as error:  # noqa: BLE001 -- capture candidate Jinja render faults.
+                    issues.append(f"System prompt render failed for {rel_name}: {error}")
+            return counts, issues
 
     prompts_dir = (target_path / "prompts").resolve()
-    search_dirs = list(getattr(instance, "prompts_dirs", ()))
+    search_dirs: list[Path] = [Path(p) for p in getattr(instance, "prompts_dirs", ())]
     if prompts_dir.is_dir() and prompts_dir not in search_dirs:
         search_dirs.insert(0, prompts_dir)
     if not search_dirs:
@@ -872,23 +929,7 @@ def verify_custom_workflow_instance(
             code_workspace_path=str(scratch / "cand"),
             status="exploring",
         )
-        sample_order = {
-            "order_id": "D1",
-            "title": "Add fast pre-hardware boundary probe contract",
-            "parent_exploration_ids": ["0"],
-            "primary_evidence": "inner-1 #2 crashed at C=16 verify_mask",
-            "upstream_root_cause": "Missing <30s multi-concurrency shape/parity probe contract",
-            "symmetric_paths": ["C=1 alongside C=16", "run alongside resume"],
-            "acceptance_criteria": "0 crashes across C=1 and C=16 cohorts",
-            "recommended_switch_tier": "hot_switch",
-            "status": "in_progress",
-            "assigned_designer": "designer-1",
-            "candidate_id": "1",
-            "rework_rounds": 0,
-            "designer_summary": None,
-            "review_summary": None,
-        }
-        rsi_cases: tuple[tuple[str, dict[str, object]], ...] = (
+        rsi_cases: list[tuple[str, dict[str, object]]] = [
             ("coordinator/parse_task.j2", {"startup_task_file": str(scratch / "task.md")}),
             (
                 "supervisor/bootstrap.j2",
@@ -898,6 +939,7 @@ def verify_custom_workflow_instance(
                     "output_directory": scratch,
                     "workspaces_directory": scratch / "workspaces",
                     "review_path": scratch / "review-1.md",
+                    "save_tool": "save_workflow_candidate",
                     "tool": "submit_supervision_turn",
                 },
             ),
@@ -913,20 +955,8 @@ def verify_custom_workflow_instance(
                     "active_inner_session": "inner-1",
                     "managed_inner_sessions": ("inner-1",),
                     "observing_candidate_id": "1",
-                    "design_orders": [sample_order],
-                    "pending_review_bundles": [
-                        {
-                            "candidate": sample_cand,
-                            "item_dir": scratch / "explorations" / "1-rsiprobe",
-                            "archive_dir": scratch / "explorations" / "1-rsiprobe" / "archive",
-                            "patch_path": scratch / "explorations" / "1-rsiprobe" / "workspace.patch",
-                            "patch_excerpt": "--- a/workflow.py\n+++ b/workflow.py\n",
-                            "record_path": scratch / "explorations" / "1-rsiprobe" / "record.md",
-                            "record_excerpt": "# Candidate\n",
-                        }
-                    ],
-                    "approved_candidates": [],
                     "feedback": None,
+                    "baseline_path": scratch / "base",
                     "profile_excerpt": "# Workflow Profile\n",
                     "pool_items": [sample_cand],
                     "prior_reports": [],
@@ -934,29 +964,40 @@ def verify_custom_workflow_instance(
                     "workspaces_directory": scratch / "workspaces",
                     "output_directory": scratch,
                     "budget_status": None,
+                    "save_tool": "save_workflow_candidate",
                     "tool": "submit_supervision_turn",
                 },
             ),
-            (
-                "designer/design_workflow.j2",
-                {
-                    "revision": 1,
-                    "task_file": scratch / "task.md",
-                    "order": sample_order,
-                    "is_cold_start_order": False,
-                    "existing_candidate": None,
-                    "existing_archive_dir": None,
-                    "review_feedback": None,
-                    "baseline_path": scratch / "base",
-                    "workspaces_directory": scratch / "workspaces",
-                    "active_inner_session": "inner-1",
-                    "inner_digest": None,
-                    "profile_excerpt": "# Workflow Profile\n",
-                    "pool_items": [sample_cand],
-                    "tool": "submit_workflow_candidate",
-                },
-            ),
-        )
+        ]
+        if (prompts_dir / "checker" / "check_workflow.j2").is_file():
+            rsi_cases.append(
+                (
+                    "checker/check_workflow.j2",
+                    {
+                        "revision": 1,
+                        "task_file": scratch / "task.md",
+                        "is_finish": False,
+                        "candidate": sample_cand,
+                        "archive_dir": scratch / "explorations" / "1-rsiprobe" / "archive",
+                        "patch_path": scratch / "explorations" / "1-rsiprobe" / "workspace.patch",
+                        "patch_excerpt": "--- a/workflow.py\n+++ b/workflow.py\n",
+                        "record_path": scratch / "explorations" / "1-rsiprobe" / "record.md",
+                        "record_excerpt": "# Candidate\n",
+                        "analysis_summary": "Verified clean workflow upgrade.",
+                        "experiment_summary": "0 crashes across inner cohort.",
+                        "proposed_measurements": [],
+                        "confirmed_stop_condition": None,
+                        "stop_conditions": (),
+                        "active_inner_session": "inner-1",
+                        "inner_snapshot": {"state": "running", "total_items": 4},
+                        "inner_digest": None,
+                        "baseline_path": scratch / "base",
+                        "profile_excerpt": "# Workflow Profile\n",
+                        "pool_items": [sample_cand],
+                        "tool": "submit_workflow_check",
+                    },
+                )
+            )
         for tpl_name, ctx in rsi_cases:
             try:
                 rendered = str(render_fn(tpl_name, ctx))

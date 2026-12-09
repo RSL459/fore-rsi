@@ -150,7 +150,7 @@ ForeRSI 会把历史会话的 `report.md`、`explorations/`、`workspaces/`、`k
 
 ### 监督、改进并复用工作流目录
 
-内置的 `--workflow rsi-default` 由 `Coordinator`、`Designer`、`Supervisor` 三个角色组成，既能从零编写首版工作流，也能结合正在运行或 `--reference` 传入的任务会话持续改进已有工作流：
+内置的 `--workflow rsi-default` 由 `Coordinator`、`Supervisor`、`Checker` 三个角色组成，既能从零编写首版工作流，也能结合正在运行或 `--reference` 传入的任务会话持续改进已有工作流：
 
 ```bash
 # 启动 RSI 工作流会话，监督并改进推理工作流
@@ -167,8 +167,8 @@ forersi --session sglang-next \
   --task tasks/task-workflows/inference-optimization/sglang-throughput_zh.md
 ```
 
-- 设计与监督分工：`Designer` 先梳理角色协作流程与模块边界，在 `workspaces/<id>-<name>/` 中编写或重构候选工作流，运行 `forersi.preflight_workflow_directory` 完成本地加载与历史节点回放检查，并在每次提交时自动把旧版代码备份到 `explorations/<id>-<name>/archive/rev-<k>/`；`Supervisor` 负责独立审查候选代码（`review_workflow_candidate`），并通过原生 Bash 命令与运行时控制文件直接启动、调控和切换内层任务会话。
-- 目录直载与平滑切换：任何包含 `workflow.py`（及可选 `agents/`、`subflows/`、`prompts/`、`knowledge_base/`）的目录都能直接传给 `--workflow <dir>` 运行，无需额外包装清单。通过审查的候选工作流可写入 `runtime/.workflow-switch` 在线热切换（旧工作流自动备份至 `runtime/workflow_archive/`，在途节点按原快照收尾，报错自动回退），也可通过 `forersi resume --detach --workflow <dir>` 重载完整工作流类，或基于 `--reference` 最强节点新开干净会话。
+- 统一架构演进与独立终审：`Supervisor` 保持连续上下文，统一负责查阅内层原始对话与实验产物、在 `workspaces/<id>-<name>/` 中编写或重构候选工作流、调用 `save_workflow_candidate` 完成 `<3s` `forersi.preflight_workflow_directory` 预检与 `explorations/<id>-<name>/archive/rev-<k>/` 自动备份，并通过原生 Bash 命令与运行时控制文件启动和切换内层任务会话；`Checker` 按需在全新上下文中唤醒，在候选工作流晋级 `mature`（`promote_candidate`）或会话结束（`finish`）前独立核验完整源码与内层实测结果。
+- 目录直载与平滑切换：任何包含 `workflow.py`（及可选 `agents/`、`subflows/`、`prompts/`、`knowledge_base/`）的目录都能直接传给 `--workflow <dir>` 运行，无需额外包装清单。候选工作流可写入 `runtime/.workflow-switch` 在线热切换（旧工作流自动备份至 `runtime/workflow_archive/`，在途节点按原快照收尾，报错自动回退），也可通过 `forersi resume --detach --workflow <dir>` 重载完整工作流类，或基于 `--reference` 最强节点新开干净会话。
 
 ### 由外部人工执行实验
 
@@ -205,7 +205,7 @@ forersi --session sglang-next \
 }
 ```
 
-3. 在对话中告知 Coordinator（例如「探索项 #1 的实验报告已写好，请转交结果」），校验通过后结果会发回对应的 Explorer 继续分析。完整对齐任务约束与 `#0` 基线的正式评测填 `"status": "valid"`，局部快筛填 `"status": "reference"`（定性检查填 `"measurements": []`），失败填 `"status": "failed"` 且 `"value": null`。
+3. 在对话中告知 Coordinator（例如「探索项 #1 的实验报告已写好，请转交结果」），校验通过后结果会发回对应的 Explorer 继续分析。完整跑完 `#0` 同等工作量且零报错的正式工况填 `"status": "valid"`，完整跑完的局部快筛或微基准工况填 `"status": "reference"`（定性检查填 `"measurements": []`），崩溃、提前中止或被超时截断的正式工况填 `"status": "failed"` 且 `"value": null`。
 
 ## 查看进展与实验结果
 

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the ForeRSI project
 
-"""Reactive zero-idle-token `Supervisor` execution subflow for `DefaultRsiWorkflow`."""
+"""Reactive zero-idle-token `Supervisor` + lazy `Checker` subflow for `DefaultRsiWorkflow`."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 from forersi.workflow_runtimes.base_agent import AgentQuotaExhaustedError
 from forersi.workflow_runtimes.workspace_provisioning import reclaim_retired_workspaces
 
+from ..agents.checker import CheckerAgent
 from ..agents.supervisor import SupervisionTurnDecision, SupervisorAgent
 from ..archival import archive_candidate_snapshot
 
@@ -26,14 +27,20 @@ __all__ = [
 
 
 async def run_supervision_subflow(workflow: DefaultRsiWorkflow, workspace_id: str) -> None:
-    """Drive reactive `Supervisor` turns, candidate reviews, settlements, and inner monitoring.
+    """Drive reactive `Supervisor` turns, lazy independent `Checker` audits, and inner monitoring.
 
     Supervision loop:
         `ensure_supervisor_member` + snapshot inner session + drain queued wake reasons
             --> `supervisor.run_supervision_turn` (`bootstrap.j2` on turn 1, else `supervise.j2`)
-            --> `execute_supervision_decision` (`observe` | `settle_candidate` | `finish`)
-            --> [no live inner session & active design order] `wait_for_supervisor_interrupt` (0 tokens)
-            --> [live inner session] `inner_monitor.wait_for_wakeup` (0 tokens until disk event/timeout)
+            --> `execute_supervision_decision`:
+                  +-- `observe`           --> sleep at 0 tokens on `InnerSessionMonitor`
+                  +-- `retire_candidate`  --> archive snapshot + mark `retired` + reclaim workspace
+                  +-- `promote_candidate` --> independent `Checker.review_workflow_submission`:
+                  |                             +-- `approved=True`  --> settle `mature` (+ optional stop)
+                  |                             +-- `approved=False` --> immediate `Supervisor` rework
+                  +-- `finish`            --> independent `Checker.review_workflow_submission`:
+                                                +-- `approved=True`  --> `COMPLETED`
+                                                +-- `approved=False` --> immediate `Supervisor` rework
     """
     wake_reasons: tuple[str, ...] = (
         ("session_resumed",) if workflow.resume else ("initial_bootstrap",)
@@ -77,12 +84,16 @@ async def run_supervision_subflow(workflow: DefaultRsiWorkflow, workspace_id: st
                 workflow,
                 latest_rev,
                 decision,
+                workspace_id=workspace_id,
                 supervisor=supervisor,
             )
         except AgentQuotaExhaustedError as quota_error:
             workflow.checkpoint.pending_feedback = feedback
+            exhausted_role = (
+                CheckerAgent if isinstance(quota_error.agent, CheckerAgent) else SupervisorAgent
+            )
             if await workflow.failover_exhausted_agent(
-                quota_error, required_roles=(SupervisorAgent,)
+                quota_error, required_roles=(exhausted_role,)
             ):
                 wake_reasons = ("quota_failover_retry",)
                 continue
@@ -99,23 +110,9 @@ async def run_supervision_subflow(workflow: DefaultRsiWorkflow, workspace_id: st
         if immediate_reasons:
             wake_reasons = immediate_reasons
             continue
-        if (
-            workflow.operator_interrupt.is_set()
-            or workflow.checkpoint.pending_wake_reasons
-            or workflow.has_pending_candidate_reviews()
-        ):
+        if workflow.operator_interrupt.is_set() or workflow.checkpoint.pending_wake_reasons:
             wake_reasons = tuple(workflow.checkpoint.pending_wake_reasons) or (
-                "designer_candidate_awaiting_review",
-            )
-            workflow.checkpoint.pending_wake_reasons.clear()
-            continue
-
-        post_snap = workflow.inner_monitor.snapshot(workflow.checkpoint.active_inner_session)
-        inner_running = post_snap is not None and post_snap.state == "running"
-        if not inner_running and workflow.has_active_design_orders():
-            await workflow.wait_for_supervisor_interrupt()
-            wake_reasons = tuple(workflow.checkpoint.pending_wake_reasons) or (
-                "designer_order_event",
+                "operator_steering",
             )
             workflow.checkpoint.pending_wake_reasons.clear()
             continue
@@ -145,9 +142,11 @@ async def execute_supervision_decision(
     revision: TaskRevision,
     decision: SupervisionTurnDecision,
     *,
+    workspace_id: str = "rsi-workspace",
     supervisor: SupervisorAgent | None = None,
+    checker: CheckerAgent | None = None,
 ) -> tuple[bool, tuple[str, ...]]:
-    """Execute `Supervisor` settlements (`mature` / `retired`) and `finish`."""
+    """Execute `Supervisor` retirements and independent `Checker`-gated promotions / completion."""
     if decision.action == "observe":
         return False, ()
 
@@ -156,48 +155,111 @@ async def execute_supervision_decision(
         supervisor.agent_runtime.agent_config.model if supervisor is not None else None
     )
 
-    if decision.action == "settle_candidate":
+    if decision.action == "retire_candidate":
         assert decision.candidate_id is not None
         candidate = workflow.exploration_pool.get(decision.candidate_id)
         archive_candidate_snapshot(
             workflow,
             candidate,
-            reason=f"settled_{decision.settlement or 'final'}",
+            reason="retired_by_supervisor",
         )
         settled_measurements = (
             list(decision.measurements)
             if decision.measurements
             else list(candidate.measurements)
         )
-        if decision.settlement == "retired":
+        workflow.exploration_pool.update(
+            decision.candidate_id,
+            status="retired",
+            checker_name=sup_name,
+            checker_model=sup_model,
+            experiment_result="failed",
+            experiment_summary=decision.experiment_summary or "Retired workflow candidate.",
+            analysis_summary=decision.analysis_summary,
+            measurements=settled_measurements,
+            record_entry=f"\n## Retired by Supervisor\n\n{decision.analysis_summary}\n",
+        )
+        if workflow.checkpoint.observing_candidate_id == decision.candidate_id:
+            workflow.checkpoint.observing_candidate_id = None
+        reclaim_retired_workspaces(
+            workflow.exploration_pool,
+            workflow.workspaces_directory,
+            shared_cache=workflow.shared_cache,
+        )
+        return False, ()
+
+    if decision.action == "promote_candidate":
+        assert decision.candidate_id is not None
+        candidate = workflow.exploration_pool.get(decision.candidate_id)
+        prior_status = candidate.status
+        archive_candidate_snapshot(
+            workflow,
+            candidate,
+            reason="ready_for_checker",
+        )
+        workflow.exploration_pool.update(
+            decision.candidate_id,
+            status="pending_confirmation",
+        )
+        try:
+            while True:
+                active_checker = checker or await workflow.ensure_checker_member(workspace_id)
+                try:
+                    inner_snap = workflow.inner_monitor.snapshot(
+                        workflow.checkpoint.active_inner_session
+                    )
+                    verdict = await active_checker.review_workflow_submission(
+                        revision,
+                        decision=decision,
+                        candidate=workflow.exploration_pool.get(decision.candidate_id),
+                        inner_snapshot=inner_snap,
+                    )
+                    break
+                except AgentQuotaExhaustedError as quota_error:
+                    if checker is not None or not await workflow.failover_exhausted_agent(
+                        quota_error, required_roles=(CheckerAgent,)
+                    ):
+                        raise
+        except BaseException:
+            restored = (
+                "experimenting"
+                if workflow.checkpoint.observing_candidate_id == decision.candidate_id
+                else (prior_status if prior_status != "pending_confirmation" else "exploring")
+            )
+            workflow.exploration_pool.update(decision.candidate_id, status=restored)
+            raise
+
+        chk_name = active_checker.agent_name
+        chk_model = active_checker.agent_runtime.agent_config.model
+        if not verdict.approved:
+            restored_status = (
+                "experimenting"
+                if workflow.checkpoint.observing_candidate_id == decision.candidate_id
+                else "exploring"
+            )
             workflow.exploration_pool.update(
                 decision.candidate_id,
-                status="retired",
-                checker_name=sup_name,
-                checker_model=sup_model,
-                experiment_result="failed",
-                experiment_summary=decision.experiment_summary or "Retired workflow candidate.",
-                analysis_summary=decision.analysis_summary,
-                measurements=settled_measurements,
-                record_entry=f"\n## Retired by Supervisor\n\n{decision.analysis_summary}\n",
+                status=restored_status,
+                checker_name=chk_name,
+                checker_model=chk_model,
+                record_entry=(
+                    f"\n## Independent Checker Audit (REWORK REQUESTED)\n\n"
+                    f"{verdict.reason}\n"
+                ),
             )
-            for idx, order in enumerate(workflow.checkpoint.design_orders):
-                if order.candidate_id == decision.candidate_id and order.status not in (
-                    "approved",
-                    "cancelled",
-                ):
-                    workflow.checkpoint.design_orders[idx] = order.model_copy(
-                        update={"status": "cancelled"}
-                    )
-            if workflow.checkpoint.observing_candidate_id == decision.candidate_id:
-                workflow.checkpoint.observing_candidate_id = None
-            reclaim_retired_workspaces(
-                workflow.exploration_pool,
-                workflow.workspaces_directory,
-                shared_cache=workflow.shared_cache,
+            notice = (
+                f"[Checker rejected mature promotion for #{decision.candidate_id}] "
+                f"{verdict.reason}"
             )
-            return False, ()
+            prev = workflow.checkpoint.pending_feedback
+            workflow.checkpoint.pending_feedback = f"{prev}\n\n{notice}" if prev else notice
+            return False, ("checker_rework_requested",)
 
+        settled_measurements = (
+            list(decision.measurements)
+            if decision.measurements
+            else list(candidate.measurements)
+        )
         adopted = list(
             dict.fromkeys(m.condition for m in settled_measurements if m.status == "valid")
         )
@@ -206,8 +268,8 @@ async def execute_supervision_decision(
             status="mature",
             experimenter_name=candidate.experimenter_name or sup_name,
             experimenter_model=candidate.experimenter_model or sup_model,
-            checker_name=sup_name,
-            checker_model=sup_model,
+            checker_name=chk_name,
+            checker_model=chk_model,
             experiment_result="succeeded",
             experiment_summary=(
                 decision.experiment_summary
@@ -217,26 +279,52 @@ async def execute_supervision_decision(
             measurements=settled_measurements,
             adopted_conditions=adopted,
             record_entry=(
-                f"\n## Supervisor Empirical Settlement (MATURE)\n\n"
+                f"\n## Independent Checker Audit (APPROVED — MATURE)\n\n"
+                f"{verdict.reason}\n\n"
+                f"### Supervisor Settlement Summary\n\n"
                 f"{decision.analysis_summary}\n"
             ),
         )
         if workflow.checkpoint.observing_candidate_id == decision.candidate_id:
             workflow.checkpoint.observing_candidate_id = None
-        if decision.confirmed_stop_condition:
+        if verdict.confirmed_stop_condition:
             workflow.task.confirm_stop_condition(
                 revision,
-                decision.confirmed_stop_condition,
-                decision.analysis_summary or "Stop condition empirically satisfied.",
+                verdict.confirmed_stop_condition,
+                verdict.reason,
             )
             return True, ()
         return False, ()
 
-    if decision.confirmed_stop_condition:
+    while True:
+        active_checker = checker or await workflow.ensure_checker_member(workspace_id)
+        try:
+            inner_snap = workflow.inner_monitor.snapshot(workflow.checkpoint.active_inner_session)
+            verdict = await active_checker.review_workflow_submission(
+                revision,
+                decision=decision,
+                candidate=None,
+                inner_snapshot=inner_snap,
+            )
+            break
+        except AgentQuotaExhaustedError as quota_error:
+            if checker is not None or not await workflow.failover_exhausted_agent(
+                quota_error, required_roles=(CheckerAgent,)
+            ):
+                raise
+
+    if not verdict.approved:
+        notice = f"[Checker rejected session finish] {verdict.reason}"
+        prev = workflow.checkpoint.pending_feedback
+        workflow.checkpoint.pending_feedback = f"{prev}\n\n{notice}" if prev else notice
+        return False, ("checker_finish_rejected",)
+
+    stop_cond = verdict.confirmed_stop_condition or decision.confirmed_stop_condition
+    if stop_cond:
         workflow.task.confirm_stop_condition(
             revision,
-            decision.confirmed_stop_condition,
-            "RSI workflow stop condition verified by Supervisor.",
+            stop_cond,
+            verdict.reason,
         )
     return True, ()
 
@@ -249,7 +337,7 @@ def resolve_supervision_wait_bounds(
 ) -> tuple[float, float]:
     """Compute `(timeout_seconds, min_routine_interval_seconds)` balanced for cost and responsiveness.
 
-    Urgent events (`designer_candidate_submitted`, `overlay_rolled_back`, `evolved_hook_error`,
+    Urgent events (`measurement_anomaly_detected`, `overlay_rolled_back`, `evolved_hook_error`,
     inner session stop, or operator steering) bypass `min_routine_interval_seconds` and wake in `0s`.
     Routine inner events are coalesced across `min_routine_interval_seconds` (`240s` on `<= 2h`
     budgets, `360s` on longer runs), and `timeout_seconds` scales down near `time_budget` expiry so

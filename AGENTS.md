@@ -31,16 +31,28 @@ queue items, rebalance role/model quotas, and set its own next wakeup (`next_rev
 `wake_after_settled_nodes`, refraining only from editing in-flight candidate checkouts); and outer-loop workflow
 evolution assumes full inner runs are scarce (`1–3` runs).
 
-When supervising live `outputs/` runs, never rely on exit-0 status, prose summaries, or 3-line `git diff` hunks—verify
-three concrete things early before re-arming any background watcher:
-- Evaluation commands and raw artifacts on `#0` and early nodes: candidate checkouts actually loaded, compilation/JIT
-  ran outside timed windows, and no timeout truncation or destructive self-inflicted early-stop gates distorted results.
-- Full modified/new files, untouched callers/consumers, and live transcripts: verify architectural boldness and
-  whole-module rigor (exact capacity/shape math, `<30s` real-input positive-trigger probes, zero `try/except`
-  error-swallowing fallbacks, and zero `0%`-hit guards).
-- Hardware utilization (`experiment_unit_seconds / (elapsed_seconds * total_units)`) and progress against `#0`, the
-  current best result per metric, and expected hardware/benchmark ceilings, recovering proven partial wins from retired
-  branches rather than losing them or bundling unverified mega-merges.
+When supervising live `outputs/` runs—or operating as Layer-2 `rsi-default` (`Supervisor` + `Checker`) without a human
+operator—act as a skeptical technical lead rather than a passive status reporter or mechanical checklist checker:
+- Outcome-first skepticism and zero preset target caps: never set or honor an artificial numeric whole-task `Expected
+  target` cap on `#0`—every run pushes continuously toward physical hardware/theoretical limits. If `>= 3` inner nodes
+  settle or `>= 30%` of budget elapses with `0` new `mature` breakthroughs, treat that as an active research/workflow
+  failure and diagnose root causes immediately rather than "continuing to observe."
+- Evaluation ruler skepticism and zero survivorship-bias pollution: read benchmark commands, task invocations, wrapper
+  and readiness scripts, and raw per-sample artifacts on `#0` and early nodes as suspect code rather than unquestionable
+  axioms—questioning every non-fixed timeout, drain grace period, log regex, and free-VRAM cutoff. Require completed
+  request/sample/token parity vs `#0` for `status="valid"` (reserving `"reference"` strictly for clean intentional
+  fast-screen conditions) so truncated canonical runs—which inflate latency/interactivity percentiles via survivorship
+  bias of cancelled heavy work—are recorded or invalidated via `invalidate_measurements` as `status="failed"`
+  (`value=None`) and never pollute `best_value` or `best_reference_value`; if an active inner session's
+  `ExplorationPool` is already poisoned by a broken `#0` ruler, stop it after landing the workflow fix and relaunch
+  cleanly.
+- Atomic component ablation, shared harness ownership, and monotonic `mature` stepping stones: verify `<2s` offline
+  trace/coverage checks and `<60s` standalone single-component A/B micro-benchmarks run before long evaluations (never
+  bundling 3–5 un-ablated changes or falsified `retired` mechanisms into mega-diffs, and keeping server/eval execution in
+  one `Experimenter`-owned shared harness rather than fragile per-node probe scripts), bank verified single-mechanism or
+  condition-scoped wins into `mature` immediately before synthesis, balance `Explorer`-to-`Experimenter` quotas/spend
+  against physical hardware (`experiment_unit_seconds / (elapsed_seconds * total_units)`), and never reduce Layer-2
+  workflow evolution to piling up static workspace AST/regex linters.
 
 Evaluate runtime, workflow, prompt, and verification decisions jointly across three axes:
 
@@ -91,10 +103,10 @@ Trace the complete execution and cleanup path across owning modules before editi
   lifecycle, resource, default, and state transition a single clear owner, and verify strict necessity before adding any
   hook, state field, stage, tool, or configuration surface. Never rush straight into reactive code edits, monolithic
   flat files, cumulative patch-stacking, runtime monkey-patches, wrapper shims, or appended prompt walls—neither in
-  ForeRSI itself, nor in candidate workflows authored by `Designer`, nor in task workspaces authored by `Explorer`;
+  ForeRSI itself, nor in candidate workflows authored by `Supervisor`, nor in task workspaces authored by `Explorer`;
   integrate changes cleanly into cohesive owning modules, delete superseded paths as you evolve, and enforce process
-  clarity and structural elegance during both `Checker` (`publish=true`) and `Supervisor` (`review_workflow_candidate`)
-  reviews.
+  clarity and structural elegance during independent `Checker` reviews across both Layer 1 (`publish=true`) and Layer 2
+  (`promote_candidate` / `finish`).
 - Keep `workflow_runtimes` workflow-neutral and `agent_runtimes` thin over native CLIs. Expose public SDK symbols
   lazily through `src/forersi/__init__.py`, delete superseded code, fields, or helpers with no consumer, and do not add
   legacy module, config, or protocol compatibility shims (bind CLI aliases `forersi`, `fore-rsi`, and `frsi` solely in
@@ -120,10 +132,10 @@ Trace the complete execution and cleanup path across owning modules before editi
   `.j2` overlays, and `knowledge_base/`), and harness/turn mechanics (`harness`, `model`, `effort`, `max_subagents`,
   `role_conversation_reset_tokens`) without maintaining a parallel state machine or manifest wrapper.
 - Keep MCP tools minimal: agents already have native Bash execution, file read/write/edit, and Python invocation.
-  Register MCP tools only for transactional workflow state transitions, cross-workgroup wakeups, and shared session
-  store writes—never add MCP wrappers around CLI commands (`forersi run --detach`, `forersi stop`, `forersi resume`),
-  control files (`runtime/.workflow-switch`), workspace file copies, local preflight scripts, or log/source inspection
-  that agents can run directly in Bash or Python.
+  Register MCP tools only for transactional workflow state transitions, cross-workgroup wakeups, shared session store
+  writes, and deterministic workflow preflight—never add MCP wrappers around CLI commands (`forersi run --detach`,
+  `forersi stop`, `forersi resume`), control files (`runtime/.workflow-switch`), workspace file copies, or log/source
+  inspection that agents can run directly in Bash or Python.
 - Keep built-in role prompts grounded in first-principles reasoning rather than illustrative examples from discussion:
   never hard-code named optimization recipes, fixed trick catalogs, or a single analytical formula as exhaustive review
   or exploration criteria, as prescriptive examples anchor and narrow downstream agent creativity.
@@ -221,18 +233,22 @@ CI/CD, packaging, or cross-platform runtime paths—or cutting a release—check
 dry-run multi-platform builds via `release.yaml` (`workflow_dispatch`) before pushing an immutable `vX.Y.Z` tag on
 `main`.
 
-Before reporting completion or committing, perform two full review passes over the final diff:
+Before reporting completion or committing, read and verify code across four dimensions—never relying on diff-only reading,
+directory-filtered searches, or 1-node happy-path checks—and perform two full review passes over the final diff:
 
-1. Functional pass: Trace end-to-end startup, concurrency, cancellation, error handling, session cleanup, and
-   producer-consumer contracts across Python, MCP tools, terminal panes, and documentation—explicitly auditing
-   OS-invariant process/descriptor teardown order (such as snapshotting process trees before closing PTY/pipe master
-   descriptors that deliver kernel `SIGHUP` and PID-1 reparenting), clean-room tool fallbacks when optional developer
-   CLIs are absent from `PATH`, and UTF-8 / Windows `.cmd` / Job Object boundaries so cross-platform defects are
-   prevented locally without relying on physical target machines.
-2. Structural deletion and maintainability pass: Challenge unit and job counts first—collapse redundant workflows, CI
-   jobs, stages, synthetic test sessions, or shell wrappers into the smallest cohesive implementation, eliminate paid
-   API or unnecessary matrix spend, and check ownership boundaries, API minimalism, naming, docstrings, link accuracy,
-   bilingual alignment, and repository hygiene.
+1. Functional, schema, and cold-branch pass: Read complete owning modules, exact Pydantic/dataclass/class schemas
+   (verifying what every field means across state transitions such as `--reference` `#0` promotion, multi-stage
+   iteration, and live overlay switch), and unfiltered repo-wide callers across code, prompts, tasks, and docs (`rg`
+   from the repo root without omitting top-level files). Explicitly trace cold threshold guards (`if settled >= 2`),
+   `except`/`finally` rollback paths, dict `.keys()` vs `.values()` iterations, concurrent file rotations, OS-invariant
+   process/descriptor teardown order, clean-room tool fallbacks, and UTF-8 / Windows `.cmd` / Job Object boundaries,
+   backing code reading with whole-package static type/attribute checking (`uv run --with ty ty check src/forersi` and
+   `preflight_workflow_directory`).
+2. Outcome, structural deletion, and maintainability pass: Simulate end-to-end execution on a real multi-hour run to
+   confirm the change actually solves the bottleneck rather than adding surface lint gates; collapse redundant workflows,
+   CI jobs, stages, synthetic test sessions, or shell wrappers into the smallest cohesive implementation; eliminate paid
+   API or unnecessary matrix spend; and check ownership boundaries, API minimalism, naming, docstrings, link accuracy,
+   clean top-level `README`s free of internal implementation dumps, bilingual alignment, and repository hygiene.
 
 Run the checks covering your changes locally before pushing or opening/updating a PR and report the actual results:
 

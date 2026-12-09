@@ -1,14 +1,18 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the ForeRSI project
 
-"""Transactional MCP tools for `SupervisorAgent` (baseline registration, orders, review, settlement).
+"""Transactional MCP tools for `SupervisorAgent` (baseline registration, candidate save, turn commit).
 
-Inner-session lifecycle operations (`forersi run --detach`, `forersi stop`,
-`forersi resume --detach --workflow <dir>`, and `runtime/.workflow-switch`) and primary
-file/transcript reads execute directly via native shell and file tools rather than MCP wrappers.
+`Supervisor` operates as the unified Layer-2 workflow architect and inner-session lead: workflow
+authoring, primary `transcript.jsonl` / source / artifact reads, and inner-session lifecycle
+commands (`forersi run --detach`, `forersi stop`, `forersi resume --detach --workflow <dir>`, and
+`runtime/.workflow-switch`) execute directly via native file and Bash tools, while these MCP tools
+handle transactional `ExplorationPool` registration, preflight-verified revision archival, and
+turn state transitions.
 """
 
 import inspect
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -33,37 +37,30 @@ from ...archival import (
     archive_candidate_snapshot,
     archive_workflow_revision,
     copy_workflow_tree,
-    find_pool_item,
     materialize_starter_workflow,
     require_candidate_item,
+    resolve_parent_workspace_path,
 )
-from ...checkpoint import (
-    DESIGNERS_WORKGROUP_NAME,
-    DesignOrder,
-    RsiSwitchMode,
-)
+from ...checkpoint import RsiSwitchMode
 from ...preflight import preflight_workflow_directory
 
 if TYPE_CHECKING:
     from .agent import SupervisorAgent
 
 __all__ = [
-    "CandidateSettlement",
     "SupervisionAction",
     "SupervisionTurnDecision",
-    "cancel_design_order",
-    "dispatch_design_order",
     "register_baseline_workflow",
-    "review_workflow_candidate",
+    "save_workflow_candidate",
     "submit_supervision_turn",
 ]
 
 type SupervisionAction = Literal[
     "observe",
-    "settle_candidate",
+    "retire_candidate",
+    "promote_candidate",
     "finish",
 ]
-type CandidateSettlement = Literal["mature", "retired"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,7 +74,6 @@ class SupervisionTurnDecision:
     active_inner_session: str | None = None
     observing_candidate_id: str | None = None
     candidate_id: str | None = None
-    settlement: CandidateSettlement | None = None
     analysis_summary: str | None = None
     experiment_summary: str | None = None
     measurements: tuple[ExperimentMetricResult, ...] = ()
@@ -99,9 +95,9 @@ async def register_baseline_workflow(
 
     Use this tool when an initial workflow already exists (`workflow_dir` as an existing directory
     path, `'inference'`, `'default'`, or `'rsi-default'`). When NO initial workflow exists yet (cold
-    start from scratch), skip `register_baseline_workflow` and instead call
-    `dispatch_design_order(parent_exploration_ids=[], ...)` so `Designer` authors `#0` (`v1`) directly.
-    Keep `name <= 28` display cells.
+    start from scratch), skip `register_baseline_workflow`, author the initial workflow directory
+    under `workspaces/`, and call `save_workflow_candidate(parent_exploration_ids=[], ...)` to
+    register `#0` (`v1`) directly. Keep `name <= 28` display cells.
     """
     workflow = supervisor.workflow
     revision = workflow.task.current_task
@@ -111,7 +107,7 @@ async def register_baseline_workflow(
         base_item = workflow.exploration_pool.get(BASELINE_ID)
         raise ToolError(
             f"Baseline #0 is already registered at {base_item.code_workspace_path}. "
-            "Dispatch a design order to `Designer` via `dispatch_design_order` to create #1..#N."
+            "Create or update `#1..#N` via `save_workflow_candidate`."
         )
 
     try:
@@ -127,8 +123,8 @@ async def register_baseline_workflow(
     source_spec = workflow_dir.strip()
     if source_spec == "cold_start":
         raise ToolError(
-            "When no starting workflow exists (`cold_start`), do not register a dummy `#0`; call "
-            "`dispatch_design_order(parent_exploration_ids=[], ...)` so `Designer` designs `#0` (`v1`)."
+            "When no starting workflow exists (`cold_start`), do not register a dummy `#0`; author "
+            "the initial workflow directory and call `save_workflow_candidate(parent_exploration_ids=[], ...)`."
         )
     source_dir: Path | None = None
     if source_spec == "default" and not Path(source_spec).exists():
@@ -146,7 +142,7 @@ async def register_baseline_workflow(
             raise ToolError(
                 f"Baseline workflow directory does not exist: {candidate_src} "
                 "(pass an existing directory path, 'inference', 'default', or 'rsi-default', or use "
-                "`dispatch_design_order(parent_exploration_ids=[], ...)` for cold-start creation)."
+                "`save_workflow_candidate(parent_exploration_ids=[], ...)` for cold-start creation)."
             )
         source_dir = candidate_src
 
@@ -202,7 +198,7 @@ async def register_baseline_workflow(
         caller=supervisor,
     )
     if not preflight.get("ok"):
-        issues = "; ".join(str(x) for x in preflight.get("issues", ()))  # type: ignore[arg-type]
+        issues = format_preflight_issues(preflight)
         raise ToolError(f"Baseline workflow at {snapshot_dir} failed preflight: {issues}")
 
     item_dir = workflow.exploration_pool.item_directory(assigned_id, item.name)
@@ -212,6 +208,7 @@ async def register_baseline_workflow(
         parent_dir=snapshot_dir,
         reason="baseline_snapshot",
     )
+    workflow.checkpoint.cold_start_baseline = False
     workflow.shared_directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     write_private_text(workflow.profile_path, profile_markdown.rstrip("\n") + "\n")
     workflow.save_checkpoint()
@@ -224,238 +221,221 @@ async def register_baseline_workflow(
     }
 
 
-async def dispatch_design_order(
-    title: RequiredText,
-    primary_evidence: RequiredText,
-    upstream_root_cause: RequiredText,
-    acceptance_criteria: RequiredText,
-    symmetric_paths: list[RequiredText] | None = None,
+async def save_workflow_candidate(
+    summary: RequiredText,
+    forward_deduction: RequiredText,
+    code_workspace_path: str | None = None,
+    candidate_id: str | None = None,
+    name: str | None = None,
+    description: str | None = None,
     parent_exploration_ids: list[str] | None = None,
+    record_markdown: str | None = None,
     recommended_switch_tier: RsiSwitchMode = "hot_switch",
+    target_metrics: list[MetricTarget] | None = None,
+    updated_profile_markdown: str | None = None,
     *,
     supervisor: "SupervisorAgent",
 ) -> dict[str, object]:
-    """Dispatch a non-blocking workflow design or refinement order to `Designer`.
+    """Preflight, register or update, and archive a candidate workflow directory (`archive/rev-<k>/`).
 
-    Supports two modes:
-    1. Cold-start initial workflow design (`ExplorationPool` is empty): pass
-       `parent_exploration_ids=[]` (or omit it) so `Designer` researches the target task/domain and
-       authors `#0` (`v1`) + `shared/workflow_profile.md` from scratch.
-    2. Iterative upstream refinement (`#0` already exists): pass `parent_exploration_ids=['0']` (or
-       existing parent IDs) and cite primary inner evidence (`session`, node `#ID`s, transcript
-       offsets, or source files) so `Designer` builds `#1..#N` asynchronously while `Supervisor`
-       continues live inner monitoring uninterrupted.
+    Supports three clean flows:
+    1. Cold-start initial workflow (`ExplorationPool` is empty): pass `code_workspace_path`, `name`,
+       `description`, `parent_exploration_ids=[]`, and `updated_profile_markdown` to register `#0`
+       (`status='exploring'`) ready for live trial and independent `Checker` promotion.
+    2. New candidate workflow (`#1..#N`): pass `code_workspace_path`, `name`, `description`, and
+       `parent_exploration_ids=['0']` (or existing parent IDs); runs `<3s` preflight before
+       allocating an ID, copies into canonical `workspaces/<id>-<slug>/`, and snapshots `archive/rev-1/`
+       + `workspace.patch`.
+    3. In-place candidate revision (`candidate_id='<id>'`): after editing `workspaces/<id>-<slug>/`
+       during inner testing or `Checker` rework, validates preflight and snapshots `archive/rev-<k>/`
+       + `rev-<k>.from-rev-<k-1>.patch` while preserving earlier `rev-1..rev-<k-1>` directories intact.
     """
     workflow = supervisor.workflow
-    clean_symmetric = [s.strip() for s in (symmetric_paths or ()) if s.strip()]
-    if not clean_symmetric:
-        raise ToolError(
-            "`symmetric_paths` must list at least one symmetric execution path or sibling state "
-            "(for example `['run alongside resume', 'C=1 alongside C=16']`) so `Designer` and "
-            "`Supervisor` close the entire mechanism class rather than patching a single point."
+    revision = workflow.task.current_task
+    if revision is None:
+        raise ToolError("Cannot save a workflow candidate before a task revision is active.")
+
+    clean_cid = candidate_id.strip() if candidate_id and candidate_id.strip() else None
+    clean_profile = (
+        updated_profile_markdown.strip()
+        if updated_profile_markdown and updated_profile_markdown.strip()
+        else None
+    )
+
+    if clean_cid is not None:
+        item = require_candidate_item(workflow, clean_cid)
+        if item.status in ("mature", "retired"):
+            raise ToolError(
+                f"Candidate #{clean_cid} is already settled (`status={item.status!r}`); branch a "
+                f"new child candidate with `parent_exploration_ids=[{clean_cid!r}]` instead of "
+                "mutating a settled workflow."
+            )
+        if not item.code_workspace_path:
+            raise ToolError(f"Candidate #{clean_cid} has no workspace path recorded.")
+        canonical_ws = Path(item.code_workspace_path).resolve()
+        source_ws = (
+            resolve_candidate_workspace_dir(workflow, code_workspace_path)
+            if code_workspace_path and code_workspace_path.strip()
+            else canonical_ws
         )
+        if not source_ws.is_dir():
+            raise ToolError(f"Candidate workflow directory does not exist: {source_ws}")
+
+        base_dir = workflow.baseline_workspace_path() if clean_cid != BASELINE_ID else None
+        preflight = await preflight_workflow_directory(
+            str(source_ws),
+            baseline_dir=str(base_dir) if base_dir is not None else None,
+            replay_session_path=workflow.checkpoint.active_inner_session,
+            caller=supervisor,
+        )
+        if not preflight.get("ok"):
+            issues = format_preflight_issues(preflight)
+            raise ToolError(f"Candidate #{clean_cid} failed deterministic preflight: {issues}")
+
+        if source_ws != canonical_ws:
+            copy_workflow_tree(source_ws, canonical_ws)
+            remove_staging_dir_if_owned(workflow.workspaces_directory, source_ws, canonical_ws)
+
+        archive_info = archive_candidate_snapshot(workflow, item, reason="candidate_saved")
+        raw_rev = archive_info.get("revision")
+        rev_num = raw_rev if isinstance(raw_rev, int) else 1
+        entry_parts = [
+            (
+                f"\n## Revision {rev_num} ({recommended_switch_tier})\n\n"
+                f"- Summary: {summary.strip()}\n"
+                f"- Forward deduction: {forward_deduction.strip()}\n"
+            )
+        ]
+        if record_markdown and record_markdown.strip():
+            entry_parts.append(f"\n{record_markdown.strip()}\n")
+        workflow.exploration_pool.update(
+            clean_cid,
+            record_entry="".join(entry_parts),
+        )
+        if clean_profile is not None:
+            workflow.shared_directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+            write_private_text(workflow.profile_path, clean_profile + "\n")
+        supervisor.active_candidate_id = clean_cid
+        workflow.save_checkpoint()
+        return {
+            "candidate_id": clean_cid,
+            "workspace_path": str(canonical_ws),
+            "revision": rev_num,
+            "recommended_switch_tier": recommended_switch_tier,
+            "compatible_switch_tiers": preflight.get("compatible_switch_tiers", []),
+            "archive": archive_info,
+            "preflight": preflight,
+        }
+
+    if not code_workspace_path or not code_workspace_path.strip():
+        raise ToolError(
+            "`code_workspace_path` is required when creating a new workflow candidate."
+        )
+    if not name or not name.strip() or not description or not description.strip():
+        raise ToolError("`name` and `description` are required when creating a new candidate.")
 
     raw_parents = [p.strip() for p in (parent_exploration_ids or ()) if p and p.strip()]
-    if workflow.exploration_pool.is_empty():
+    is_cold_start = workflow.exploration_pool.is_empty()
+    if is_cold_start:
         if raw_parents:
             raise ToolError(
                 "ExplorationPool is currently empty (cold-start mode): pass "
-                "`parent_exploration_ids=[]` so `Designer` creates `#0` (`v1`), or call "
-                "`register_baseline_workflow` first if an initial workflow already exists."
+                "`parent_exploration_ids=[]` to create `#0` (`v1`), or call "
+                "`register_baseline_workflow` first when an initial workflow already exists."
             )
-        if any(
-            o.status in ("pending", "in_progress", "awaiting_review", "rework_requested")
-            and not o.parent_exploration_ids
-            for o in workflow.checkpoint.design_orders
-        ):
-            raise ToolError("An initial cold-start design order for `#0` is already active.")
+        if clean_profile is None and not workflow.profile_path.is_file():
+            raise ToolError(
+                "Cold-start `#0` creation requires `updated_profile_markdown` so "
+                "`shared/workflow_profile.md` is initialized alongside `#0`."
+            )
         parent_ids: list[str] = []
     else:
         parent_ids = list(dict.fromkeys(raw_parents or [BASELINE_ID]))
         for pid in parent_ids:
             require_candidate_item(workflow, pid)
 
-    workflow.checkpoint.order_sequence += 1
-    order_id = f"D{workflow.checkpoint.order_sequence}"
-    order = DesignOrder(
-        order_id=order_id,
-        title=title.strip(),
-        parent_exploration_ids=parent_ids,
-        primary_evidence=primary_evidence.strip(),
-        upstream_root_cause=upstream_root_cause.strip(),
-        symmetric_paths=clean_symmetric,
-        acceptance_criteria=acceptance_criteria.strip(),
-        recommended_switch_tier=recommended_switch_tier,
-        status="pending",
+    try:
+        submission = ExplorationSubmission(
+            name=name.strip(),
+            description=description.strip(),
+            parent_exploration_ids=parent_ids,
+            target_metrics=list(target_metrics or ()),
+        )
+    except ValidationError as error:
+        raise ToolError(f"Invalid candidate metadata: {error}") from error
+
+    source_ws = resolve_candidate_workspace_dir(workflow, code_workspace_path)
+    if not source_ws.is_dir():
+        raise ToolError(f"Candidate workflow directory does not exist: {source_ws}")
+
+    base_dir = workflow.baseline_workspace_path() if not is_cold_start else None
+    preflight = await preflight_workflow_directory(
+        str(source_ws),
+        baseline_dir=str(base_dir) if base_dir is not None else None,
+        replay_session_path=workflow.checkpoint.active_inner_session,
+        caller=supervisor,
     )
-    workflow.checkpoint.design_orders.append(order)
-    workflow.save_checkpoint()
-    workflow.notify_designer_wake()
-    return {
-        "order_id": order.order_id,
-        "status": order.status,
-        "parent_exploration_ids": order.parent_exploration_ids,
-    }
+    if not preflight.get("ok"):
+        issues = format_preflight_issues(preflight)
+        raise ToolError(f"Candidate workflow at {source_ws} failed deterministic preflight: {issues}")
 
-
-async def cancel_design_order(
-    order_id: RequiredText,
-    reason: RequiredText,
-    *,
-    supervisor: "SupervisorAgent",
-) -> dict[str, object]:
-    """Cancel a `pending` or `rework_requested` `DesignOrder` when newer inner evidence supersedes it."""
-    workflow = supervisor.workflow
-    clean_id = order_id.strip()
-    for idx, order in enumerate(workflow.checkpoint.design_orders):
-        if order.order_id == clean_id:
-            if order.status not in ("pending", "rework_requested"):
-                raise ToolError(
-                    f"Design order {clean_id} is `{order.status}` and cannot be cancelled from queue."
-                )
-            if order.candidate_id and order.candidate_id != BASELINE_ID:
-                cand = workflow.exploration_pool.get(order.candidate_id)
-                if cand.status == "exploring":
-                    archive_candidate_snapshot(workflow, cand, reason="order_cancelled")
-                    workflow.exploration_pool.update(
-                        order.candidate_id,
-                        status="retired",
-                        experiment_result="failed",
-                        branch_stop_reason=f"Cancelled design order {clean_id}: {reason.strip()}",
-                    )
-            updated = order.model_copy(
-                update={
-                    "status": "cancelled",
-                    "review_summary": f"Cancelled by Supervisor: {reason.strip()}",
-                }
-            )
-            workflow.checkpoint.design_orders[idx] = updated
-            workflow.save_checkpoint()
-            return {"order_id": clean_id, "status": "cancelled"}
-    raise ToolError(f"Design order {clean_id!r} does not exist.")
-
-
-async def review_workflow_candidate(
-    candidate_id: RequiredText,
-    approved: bool,
-    summary: RequiredText,
-    *,
-    supervisor: "SupervisorAgent",
-) -> dict[str, object]:
-    """Execute `Supervisor`'s independent pre-cut-in `Checker` review on a `Designer` candidate.
-
-    Inspect the candidate's unified diff (`explorations/<id>-<name>/workspace.patch` and
-    `archive/rev-<k>*.patch`), complete modified files, untouched upstream callers and downstream
-    consumers, symmetric paths, resident prompt deltas, and historical-node validation replay before
-    deciding:
-    - `approved=True`: marks `#ID` `'approved'` so `Supervisor` can deploy `<workspace_path>` to the
-      inner session directly via Bash (`forersi run --detach`, `runtime/.workflow-switch`, or
-      `forersi resume --detach --workflow <dir>`) and pass `observing_candidate_id` in
-      `submit_supervision_turn`.
-    - `approved=False`: returns `#ID` (`'exploring'`) to `Designer`'s warm conversation with
-      actionable rework instructions (`status='rework_requested'`), while `archive/rev-<k>/`
-      preserves the prior code revision intact.
-    """
-    workflow = supervisor.workflow
-    clean_cid = candidate_id.strip()
-    item = require_candidate_item(workflow, clean_cid)
-    if item.status != "pending_confirmation":
-        raise ToolError(
-            f"Candidate #{clean_cid} has status={item.status!r}; only candidates submitted by "
-            "`Designer` (`status == 'pending_confirmation'`) can be reviewed with "
-            "`review_workflow_candidate`."
-        )
-    if not item.code_workspace_path or not Path(item.code_workspace_path).is_dir():
-        raise ToolError(f"Candidate #{clean_cid} has no workflow directory on disk.")
-
-    sup_cfg = supervisor.agent_runtime.agent_config
-    archive_info = archive_candidate_snapshot(workflow, item, reason="supervisor_review")
-
-    if approved:
-        baseline_dir = (
-            workflow.baseline_workspace_path() if clean_cid != BASELINE_ID else None
-        )
-        pf = await preflight_workflow_directory(
-            item.code_workspace_path,
-            baseline_dir=str(baseline_dir) if baseline_dir is not None else None,
-            replay_session_path=workflow.checkpoint.active_inner_session,
-            caller=supervisor,
-        )
-        if not pf.get("ok"):
-            issues = "; ".join(str(x) for x in pf.get("issues", ()))  # type: ignore[arg-type]
-            raise ToolError(
-                f"Cannot approve #{clean_cid}; deterministic preflight failed: {issues}"
-            )
-        review_note = (
-            f"\n## Supervisor Pre-Cut-In Review (APPROVED)\n\n{summary.strip()}\n"
-        )
-        workflow.exploration_pool.update(
-            clean_cid,
-            status="approved",
-            checker_name=supervisor.agent_name,
-            checker_model=sup_cfg.model,
-            record_entry=review_note,
-        )
-        matched_order = workflow.find_order_for_candidate(clean_cid)
-        if matched_order is not None:
-            workflow.update_design_order(
-                matched_order.order_id,
-                status="approved",
-                review_summary=summary.strip(),
-            )
-        clear_consumed_candidate_wake(workflow)
-        workflow.save_checkpoint()
-        return {
-            "candidate_id": clean_cid,
-            "status": "approved",
-            "workspace_path": item.code_workspace_path,
-            "compatible_switch_tiers": pf.get("compatible_switch_tiers", []),
-            "archive": archive_info,
-        }
-
-    review_note = (
-        f"\n## Supervisor Pre-Cut-In Review (REWORK REQUESTED)\n\n{summary.strip()}\n"
-    )
-    workflow.exploration_pool.update(
-        clean_cid,
+    cfg = supervisor.agent_runtime.agent_config
+    item = ExplorationItem(
+        **submission.model_dump(),
         status="exploring",
-        checker_name=supervisor.agent_name,
-        checker_model=sup_cfg.model,
-        record_entry=review_note,
+        workgroup_name=supervisor.workgroup.workgroup_name,
+        explorer_name=supervisor.agent_name,
+        explorer_model=cfg.model,
+        workflow_source=workflow.active_workflow_source(),
     )
-    matched_order = workflow.find_order_for_candidate(clean_cid)
-    if matched_order is not None:
-        updated_order = workflow.update_design_order(
-            matched_order.order_id,
-            status="rework_requested",
-            review_summary=summary.strip(),
-        )
-        order_id = updated_order.order_id
-    else:
-        workflow.checkpoint.order_sequence += 1
-        order_id = f"D{workflow.checkpoint.order_sequence}"
-        rework_order = DesignOrder(
-            order_id=order_id,
-            title=f"Rework #{clean_cid} ({item.name})",
-            parent_exploration_ids=list(item.parent_exploration_ids),
-            primary_evidence=f"Candidate #{clean_cid} at `{item.code_workspace_path}`.",
-            upstream_root_cause="Pre-cut-in review findings requiring structural rework.",
-            symmetric_paths=["Sweep all symmetric execution and resume paths"],
-            acceptance_criteria=summary.strip(),
-            status="rework_requested",
-            candidate_id=clean_cid,
-            review_summary=summary.strip(),
-        )
-        workflow.checkpoint.design_orders.append(rework_order)
-    clear_consumed_candidate_wake(workflow)
+    workflow.workspaces_directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    header_body = (
+        record_markdown.strip()
+        if record_markdown and record_markdown.strip()
+        else f"# Candidate — {submission.name}\n\n{submission.description}"
+    )
+    initial_record = (
+        f"{header_body}\n\n"
+        f"## Revision 1 ({recommended_switch_tier})\n\n"
+        f"- Summary: {summary.strip()}\n"
+        f"- Forward deduction: {forward_deduction.strip()}\n"
+    )
+    assigned_id = workflow.exploration_pool.add(
+        item,
+        task_revision_number=revision.revision_number,
+        record_entry=initial_record,
+        workspace_root=workflow.workspaces_directory,
+    )
+    assert item.code_workspace_path is not None
+    canonical_ws = Path(item.code_workspace_path).resolve()
+    if source_ws != canonical_ws:
+        copy_workflow_tree(source_ws, canonical_ws)
+        remove_staging_dir_if_owned(workflow.workspaces_directory, source_ws, canonical_ws)
+
+    item_dir = workflow.exploration_pool.item_directory(assigned_id, item.name)
+    parent_ws = resolve_parent_workspace_path(workflow, item)
+    archive_info = archive_workflow_revision(
+        item_dir,
+        canonical_ws,
+        parent_dir=parent_ws,
+        reason="candidate_created",
+    )
+    if is_cold_start and assigned_id == BASELINE_ID:
+        workflow.checkpoint.cold_start_baseline = True
+    if clean_profile is not None:
+        workflow.shared_directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_private_text(workflow.profile_path, clean_profile + "\n")
+    supervisor.active_candidate_id = assigned_id
     workflow.save_checkpoint()
-    workflow.notify_designer_wake()
+    raw_new_rev = archive_info.get("revision")
     return {
-        "candidate_id": clean_cid,
-        "status": "exploring",
-        "order_id": order_id,
-        "order_status": "rework_requested",
+        "candidate_id": assigned_id,
+        "workspace_path": str(canonical_ws),
+        "revision": raw_new_rev if isinstance(raw_new_rev, int) else 1,
+        "recommended_switch_tier": recommended_switch_tier,
+        "compatible_switch_tiers": preflight.get("compatible_switch_tiers", []),
         "archive": archive_info,
+        "preflight": preflight,
     }
 
 
@@ -467,7 +447,6 @@ async def submit_supervision_turn(
     active_inner_session: str | None = None,
     observing_candidate_id: str | None = None,
     candidate_id: str | None = None,
-    settlement: CandidateSettlement | None = None,
     analysis_summary: str | None = None,
     experiment_summary: str | None = None,
     measurements: list[ExperimentMetricResult] | None = None,
@@ -477,25 +456,27 @@ async def submit_supervision_turn(
 ) -> dict[str, object]:
     """Publish this turn's Markdown supervision report and commit the next supervision decision.
 
-    First complete any candidate reviews (`review_workflow_candidate`) and inner lifecycle shell
+    First complete any candidate saves (`save_workflow_candidate`) and inner lifecycle shell
     operations (`forersi` CLI / `runtime/.workflow-switch`), write your supervision report to
     `review_path` (`report_path`), pass `active_inner_session` (and `observing_candidate_id` when
-    a reviewed candidate has been deployed to that inner session), and choose `action`:
+    a candidate workflow directory is running on that inner session), and choose `action`:
     - `'observe'`: continue zero-LLM reactive monitoring (`next_check_after_seconds >= 10`), waking
-      immediately on inner-session transitions or `Designer` candidate submissions.
-    - `'settle_candidate'`: settle `candidate_id` as `settlement='mature'` (after verifying
-      post-switch inner `workflow_cohorts`, primary trajectories, and symmetric paths) or
-      `settlement='retired'` (archiving prior code and diff before reclaiming its workspace).
-    - `'finish'`: conclude the RSI workflow session once at least one `Designer`-authored or
-      refined workflow directory has been empirically verified as `'mature'`.
+      immediately on inner-session anomalies, lifecycle events, or scheduled windows.
+    - `'retire_candidate'`: retire `candidate_id` (`status='retired'`, archiving prior code and
+      unified diff before reclaiming its workspace) when falsified or superseded.
+    - `'promote_candidate'`: submit `candidate_id` for independent `Checker` audit to promote it to
+      `'mature'` after verifying post-switch inner `workflow_cohorts`, raw trajectories/artifacts,
+      and symmetric paths.
+    - `'finish'`: request independent `Checker` audit to conclude the RSI workflow session once at
+      least one authored or refined workflow directory has been promoted to `'mature'`.
     """
     supervisor.require_tool_submission(submit_supervision_turn.__name__)
     workflow = supervisor.workflow
-    if workflow.exploration_pool.is_empty() and not workflow.has_active_design_orders():
+    if workflow.exploration_pool.is_empty():
         raise ToolError(
             "Before ending bootstrap, either snapshot an existing starting workflow via "
-            "`register_baseline_workflow` or dispatch an initial cold-start design order "
-            "(`parent_exploration_ids=[]`) to `Designer` via `dispatch_design_order`."
+            "`register_baseline_workflow` or author and save a cold-start `#0` workflow via "
+            "`save_workflow_candidate(parent_exploration_ids=[], ...)`."
         )
     if isinstance(next_check_after_seconds, bool) or next_check_after_seconds < 10:
         raise ToolError("`next_check_after_seconds` must be an integer >= 10 seconds.")
@@ -514,28 +495,27 @@ async def submit_supervision_turn(
     )
     clean_cid = candidate_id.strip() if candidate_id and candidate_id.strip() else None
 
-    unreviewed_from_turn_start = [
-        cid
-        for cid in supervisor.turn_initial_pending_reviews
-        if cid != clean_cid
-        and (cand := find_pool_item(workflow, cid)) is not None
-        and cand.status == "pending_confirmation"
-    ]
-    if unreviewed_from_turn_start:
-        pending_txt = ", ".join(f"#{cid}" for cid in unreviewed_from_turn_start)
-        raise ToolError(
-            f"Candidate {pending_txt} is awaiting your review (`status='pending_confirmation'`); "
-            "call `review_workflow_candidate` (or retire it via `settle_candidate`) before ending "
-            "this supervision turn."
-        )
-
     if clean_obs is not None:
         obs_item = require_candidate_item(workflow, clean_obs)
-        if obs_item.status not in ("approved", "experimenting", "mature"):
+        if obs_item.status == "retired":
             raise ToolError(
-                f"Candidate #{clean_obs} has status={obs_item.status!r}; approve it first via "
-                "`review_workflow_candidate(..., approved=True)` before deploying or observing it."
+                f"Candidate #{clean_obs} is `retired` and cannot be observed; branch a new "
+                "candidate via `save_workflow_candidate`."
             )
+        if obs_item.status in ("exploring", "experimenting") and obs_item.code_workspace_path:
+            base_dir = workflow.baseline_workspace_path() if clean_obs != BASELINE_ID else None
+            pf_obs = await preflight_workflow_directory(
+                obs_item.code_workspace_path,
+                baseline_dir=str(base_dir) if base_dir is not None else None,
+                replay_session_path=clean_inner,
+                caller=supervisor,
+            )
+            if not pf_obs.get("ok"):
+                issues = format_preflight_issues(pf_obs)
+                raise ToolError(
+                    f"Cannot deploy or observe #{clean_obs}; preflight failed: {issues}"
+                )
+            archive_candidate_snapshot(workflow, obs_item, reason="inner_deployment")
 
     clean_stop = (
         confirmed_stop_condition.strip()
@@ -543,10 +523,10 @@ async def submit_supervision_turn(
         else None
     )
     if clean_stop is not None:
-        if action == "observe" or (action == "settle_candidate" and settlement != "mature"):
+        if action not in ("promote_candidate", "finish"):
             raise ToolError(
-                "`confirmed_stop_condition` may only be set when promoting a candidate to "
-                "`mature` or calling `finish`."
+                "`confirmed_stop_condition` may only be set with `action='promote_candidate'` "
+                "or `action='finish'`."
             )
         revision = workflow.task.current_task
         declared = (
@@ -558,31 +538,24 @@ async def submit_supervision_turn(
                 f"`constraints.stop_conditions`: {list(declared)}."
             )
 
-    if action == "settle_candidate":
+    if action in ("retire_candidate", "promote_candidate"):
         if not clean_cid:
-            raise ToolError("`settle_candidate` requires `candidate_id`.")
+            raise ToolError(f"`{action}` requires `candidate_id`.")
         item = require_candidate_item(workflow, clean_cid)
         if item.status in ("mature", "retired"):
             raise ToolError(f"Candidate #{clean_cid} is already finalized ({item.status}).")
-        if settlement not in ("mature", "retired"):
-            raise ToolError("`settle_candidate` requires `settlement` ('mature' or 'retired').")
-        if clean_cid == BASELINE_ID and settlement == "retired":
+        if action == "retire_candidate" and clean_cid == BASELINE_ID:
             raise ToolError(
-                "Cold-start baseline `#0` cannot be retired; request rework via "
-                "`review_workflow_candidate(candidate_id='0', approved=False, ...)` before launch, "
-                "or settle `#0`'s measured baseline as `'mature'` and branch `#1` from `#0`."
-            )
-        if settlement == "mature" and item.status not in ("approved", "experimenting"):
-            raise ToolError(
-                f"Candidate #{clean_cid} has status={item.status!r}; approve it first with "
-                "`review_workflow_candidate(..., approved=True)` before promoting to `mature`."
+                "Cold-start baseline `#0` cannot be retired; refine `#0` in place via "
+                "`save_workflow_candidate(candidate_id='0', ...)` or promote `#0` to `'mature'` "
+                "and branch `#1` from `#0`."
             )
         if not analysis_summary or not analysis_summary.strip():
-            raise ToolError("`settle_candidate` requires a non-empty `analysis_summary`.")
-        if settlement == "mature" and item.code_workspace_path:
-            base_dir = (
-                workflow.baseline_workspace_path() if clean_cid != BASELINE_ID else None
-            )
+            raise ToolError(f"`{action}` requires a non-empty `analysis_summary`.")
+        if action == "promote_candidate":
+            if not item.code_workspace_path or not Path(item.code_workspace_path).is_dir():
+                raise ToolError(f"Candidate #{clean_cid} has no workflow directory on disk.")
+            base_dir = workflow.baseline_workspace_path() if clean_cid != BASELINE_ID else None
             pf = await preflight_workflow_directory(
                 item.code_workspace_path,
                 baseline_dir=str(base_dir) if base_dir is not None else None,
@@ -590,33 +563,23 @@ async def submit_supervision_turn(
                 caller=supervisor,
             )
             if not pf.get("ok"):
-                issues = "; ".join(str(x) for x in pf.get("issues", ()))  # type: ignore[arg-type]
+                issues = format_preflight_issues(pf)
                 raise ToolError(
                     f"Cannot promote #{clean_cid} to `mature`; preflight failed: {issues}"
                 )
 
     elif action == "finish":
         pool_items = workflow.exploration_pool.list()
-        pending_any = [
-            it.exploration_id for it in pool_items if it.status == "pending_confirmation"
-        ]
-        if pending_any:
-            raise ToolError(
-                f"Review pending candidate(s) {pending_any} before calling `finish`."
-            )
-        verified_designer_mature = [
+        verified_authored_mature = [
             it
             for it in pool_items
             if it.status == "mature"
-            and (
-                it.exploration_id != BASELINE_ID
-                or it.workgroup_name == DESIGNERS_WORKGROUP_NAME
-            )
+            and (it.exploration_id != BASELINE_ID or workflow.checkpoint.cold_start_baseline)
         ]
-        if not verified_designer_mature:
+        if not verified_authored_mature:
             raise ToolError(
-                "Promote at least one `Designer`-built workflow directory to `mature` via "
-                "`settle_candidate` before calling `finish`."
+                "Promote at least one authored or refined workflow directory to `mature` via "
+                "`action='promote_candidate'` (audited by `Checker`) before calling `finish`."
             )
 
     try:
@@ -633,9 +596,10 @@ async def submit_supervision_turn(
                 clean_inner,
                 register_managed=True,
             )
-        if obs_item.status != "mature":
-            workflow.checkpoint.observing_candidate_id = clean_obs
-        if obs_item.status == "approved":
+        workflow.checkpoint.observing_candidate_id = (
+            None if obs_item.status == "mature" else clean_obs
+        )
+        if obs_item.status == "exploring":
             workflow.exploration_pool.update(
                 clean_obs,
                 status="experimenting",
@@ -647,7 +611,7 @@ async def submit_supervision_turn(
                     f"Activated on inner session `{clean_inner or 'inner'}`.\n"
                 ),
             )
-    if action == "settle_candidate" and clean_cid and clean_inner:
+    if action in ("retire_candidate", "promote_candidate") and clean_cid and clean_inner:
         workflow.record_candidate_inner_session(
             clean_cid,
             clean_inner,
@@ -662,7 +626,6 @@ async def submit_supervision_turn(
         active_inner_session=clean_inner,
         observing_candidate_id=clean_obs,
         candidate_id=clean_cid,
-        settlement=settlement,
         analysis_summary=analysis_summary.strip() if analysis_summary else None,
         experiment_summary=experiment_summary.strip() if experiment_summary else None,
         measurements=tuple(measurements or ()),
@@ -675,16 +638,42 @@ async def submit_supervision_turn(
     }
 
 
-def clear_consumed_candidate_wake(workflow: object) -> None:
-    """Clear any mid-turn `designer_candidate_submitted` wakeup once no pending reviews remain."""
+def format_preflight_issues(preflight: dict[str, object]) -> str:
+    """Format `preflight['issues']` into a concise semicolon-joined error string."""
+    raw_issues = preflight.get("issues")
+    if isinstance(raw_issues, list):
+        return "; ".join(str(x) for x in raw_issues)
+    return "unknown preflight failure"
+
+
+def resolve_candidate_workspace_dir(workflow: object, raw_path: str) -> Path:
+    """Resolve `raw_path` relative to `<session>/`, `<session>/workspaces/`, or current cwd."""
     from ...workflow import DefaultRsiWorkflow
 
-    if not isinstance(workflow, DefaultRsiWorkflow) or workflow.has_pending_candidate_reviews():
-        return
-    workflow.checkpoint.pending_wake_reasons = [
-        reason
-        for reason in workflow.checkpoint.pending_wake_reasons
-        if reason != "designer_candidate_submitted"
-    ]
-    if not workflow.checkpoint.pending_wake_reasons and not workflow.shutting_down:
-        workflow.operator_interrupt.clear()
+    candidate = Path(raw_path.strip()).expanduser()
+    if candidate.is_absolute():
+        return candidate.resolve()
+    if isinstance(workflow, DefaultRsiWorkflow):
+        in_session = (workflow.session_directory / candidate).resolve()
+        if in_session.exists():
+            return in_session
+        in_workspaces = (workflow.workspaces_directory / candidate).resolve()
+        if in_workspaces.exists():
+            return in_workspaces
+    return candidate.resolve()
+
+
+def remove_staging_dir_if_owned(
+    workspaces_root: Path,
+    source_ws: Path,
+    canonical_ws: Path,
+) -> None:
+    """Clean up a temporary staging folder under `workspaces/` once copied to `canonical_ws`."""
+    resolved_root = workspaces_root.resolve()
+    if (
+        source_ws != canonical_ws
+        and source_ws.parent == resolved_root
+        and not source_ws.is_symlink()
+        and source_ws.is_dir()
+    ):
+        shutil.rmtree(source_ws, ignore_errors=True)

@@ -30,7 +30,9 @@ from forersi.workflow_runtimes.exploration_pool import (
 from forersi.workflow_runtimes.task import TASK_DIR_NAME, Task
 from forersi.workflow_runtimes.trajectory_digest import (
     build_trajectory_digest,
+    detect_pool_measurement_anomalies,
     find_retired_submetric_wins,
+    find_unbanked_condition_winners,
     summarize_live_runtime_state,
     summarize_log_friction,
 )
@@ -77,6 +79,8 @@ class InnerSessionSnapshot:
     step_retries: int = 0
     tool_rejections: int = 0
     max_settled_since_best: int = 0
+    measurement_anomalies_count: int = 0
+    unbanked_condition_winners_count: int = 0
     retired_submetric_wins_count: int = 0
     watchdog_reports_count: int = 0
 
@@ -223,6 +227,14 @@ def evaluate_wakeup_reasons(
     if hook_delta > 0:
         reasons.append(f"evolved_hook_error(count=+{hook_delta})")
 
+    anomaly_delta = max(
+        0, current.measurement_anomalies_count - baseline.measurement_anomalies_count
+    )
+    if anomaly_delta > 0:
+        reasons.append(
+            f"measurement_anomaly_detected(count={current.measurement_anomalies_count})"
+        )
+
     if not allow_routine:
         return reasons
 
@@ -234,6 +246,11 @@ def evaluate_wakeup_reasons(
         or (baseline.total_items <= 1 and current.total_items > baseline.total_items)
     ):
         reasons.append("early_first_wave_activity")
+
+    if current.unbanked_condition_winners_count > baseline.unbanked_condition_winners_count:
+        reasons.append(
+            f"unbanked_condition_winner_observed(count={current.unbanked_condition_winners_count})"
+        )
 
     if current.retired_submetric_wins_count > baseline.retired_submetric_wins_count:
         reasons.append(
@@ -333,6 +350,8 @@ def capture_inner_snapshot(output_dir: Path, session_ref: str) -> InnerSessionSn
     failed_attempts = 0
     baseline_settled = False
     max_settled_since_best = 0
+    measurement_anomalies_count = 0
+    unbanked_condition_winners_count = 0
     retired_submetric_wins_count = 0
     db_path = session_dir / EXPLORATIONS_DIR_NAME / EXPLORATION_DB_FILENAME
     if db_path.is_file():
@@ -340,6 +359,7 @@ def capture_inner_snapshot(output_dir: Path, session_ref: str) -> InnerSessionSn
             pool = ExplorationPool(session_dir, read_only=True)
             items = pool.list()
             total_items = len(items)
+            retries_by_id: dict[str, int] = {}
             for item in items:
                 eid = item.exploration_id or ""
                 if eid == BASELINE_ID and item.status in ("mature", "retired"):
@@ -353,28 +373,29 @@ def capture_inner_snapshot(output_dir: Path, session_ref: str) -> InnerSessionSn
                 elif item.status == "experimenting":
                     active_leases_count = max(active_leases_count, 1)
                 if eid:
-                    failed_attempts += pool.archived_attempt_count(eid, name=item.name)
+                    cnt = pool.archived_attempt_count(eid, name=item.name)
+                    failed_attempts += cnt
+                    if cnt > 0:
+                        retries_by_id[eid] = cnt
             catalog = pool.comparison_catalog()
             for row in catalog:
                 val = row.get("settled_since_best")
                 if isinstance(val, int) and val > max_settled_since_best:
                     max_settled_since_best = val
+            measurement_anomalies_count = len(
+                detect_pool_measurement_anomalies(items, retry_counts=retries_by_id)
+            )
+            unbanked_condition_winners_count = len(find_unbanked_condition_winners(items))
             retired_submetric_wins_count = len(find_retired_submetric_wins(items))
 
     wd_count = len(WatchdogReports(session_dir).list())
     friction = summarize_log_friction(WorkflowRunner.host_log_path(session_dir))
     rej_counts = friction.get("tool_rejection_counts")
     total_rej = sum(rej_counts.values()) if isinstance(rej_counts, dict) else 0
-    retries = (
-        len(friction.get("step_retry_events", ()))
-        if isinstance(friction.get("step_retry_events"), list)
-        else 0
-    )
-    hook_errs = (
-        len(friction.get("evolved_hook_errors", ()))
-        if isinstance(friction.get("evolved_hook_errors"), list)
-        else 0
-    )
+    retry_events = friction.get("step_retry_events")
+    retries = len(retry_events) if isinstance(retry_events, list) else 0
+    evolved_errs = friction.get("evolved_hook_errors")
+    hook_errs = len(evolved_errs) if isinstance(evolved_errs, list) else 0
 
     return InnerSessionSnapshot(
         session_name=session_name,
@@ -400,6 +421,8 @@ def capture_inner_snapshot(output_dir: Path, session_ref: str) -> InnerSessionSn
         step_retries=retries,
         tool_rejections=total_rej,
         max_settled_since_best=max_settled_since_best,
+        measurement_anomalies_count=measurement_anomalies_count,
+        unbanked_condition_winners_count=unbanked_condition_winners_count,
         retired_submetric_wins_count=retired_submetric_wins_count,
         watchdog_reports_count=wd_count,
     )
@@ -479,6 +502,7 @@ def build_compact_inner_forensics(
                 )
             },
             "metric_progress": exp.get("metric_progress", []),
+            "unbanked_condition_winners": exp.get("unbanked_condition_winners", []),
             "retired_submetric_wins": exp.get("retired_submetric_wins", []),
             "ruler_and_protocol_forensics": exp.get("ruler_and_protocol_forensics", {}),
             "workflow_cohorts": exp.get("workflow_cohorts", []),

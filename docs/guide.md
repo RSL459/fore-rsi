@@ -148,7 +148,7 @@ ForeRSI exposes each referenced session's `report.md`, `explorations/`, `workspa
 
 ### Supervise, refine, and reuse workflow directories
 
-Use the built-in `--workflow rsi-default` RSI workflow (`Coordinator`, `Designer`, `Supervisor`—replacing Task-Layer `Explorer`, `Experimenter`, and separate `Checker` pools) either to design an initial `v1` workflow from scratch or to supervise and refine an existing `#0` workflow alongside live or `--reference` Layer-1 sessions. `Designer` designs the collaboration process and refactors candidate directories (`workspaces/<id>-<name>/`, verifying them via `forersi.preflight_workflow_directory` and automatically archiving prior revisions under `explorations/<id>-<name>/archive/rev-<k>/`), while `Supervisor` reviews candidates (`review_workflow_candidate`) and operates the inner session directly via native Bash commands and runtime control files:
+Use the built-in `--workflow rsi-default` RSI workflow (`Coordinator`, `Supervisor`, `Checker`) either to design an initial `v1` workflow from scratch or to supervise and refine an existing `#0` workflow alongside live or `--reference` Layer-1 sessions. `Supervisor` serves as unified workflow architect and inner-session lead—inspecting raw inner transcripts and artifacts, refactoring candidate directories (`workspaces/<id>-<name>/`), running `<3s` `forersi.preflight_workflow_directory` checks with automatic archival under `explorations/<id>-<name>/archive/rev-<k>/` (`save_workflow_candidate`), and operating inner sessions directly via native Bash commands and runtime control files—while `Checker` wakes lazily in a fresh context to independently verify `mature` promotions (`promote_candidate`) and session completion (`finish`):
 
 ```bash
 # Run Layer-2 RSI workflow supervision and refinement
@@ -203,7 +203,7 @@ When an exploration item is approved for measurement, its status changes to `que
 }
 ```
 
-3. Message the Coordinator (for example, "Experiment report for exploration #1 is ready; please relay it") so it validates and publishes the result to the waiting Explorer. Use `"status": "valid"` for full task-compliant evaluations comparable to baseline `#0`, `"status": "reference"` for partial or exploratory checks (or `"measurements": []` for qualitative checks), and `"status": "failed"` with `"value": null` on failed runs.
+3. Message the Coordinator (for example, "Experiment report for exploration #1 is ready; please relay it") so it validates and publishes the result to the waiting Explorer. Use `"status": "valid"` for full task-compliant evaluations completing `#0`'s workload with zero errors, `"status": "reference"` strictly for clean intentional screening slices or micro-benchmarks (or `"measurements": []` for qualitative checks), and `"status": "failed"` with `"value": null` on crashed, aborted, or workload-truncated canonical runs.
 
 ## Inspect progress and results
 

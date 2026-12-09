@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import builtins
 import json
 from pathlib import Path
 
@@ -95,7 +96,7 @@ class WatchdogReports:
             and path.is_file()
         ]
 
-    def published_names(self) -> list[str]:
+    def published_names(self) -> builtins.list[str]:
         """Read relative report paths from `published.json`, returning `[]` before the first report."""
         if self.index.resolve().parent != self.directory:
             raise ValueError("The report index must belong to this session's watchdog directory.")

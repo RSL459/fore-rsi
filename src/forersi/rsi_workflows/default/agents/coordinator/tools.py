@@ -34,11 +34,13 @@ async def submit_task(
     """Convert the user's RSI workflow requirements into a structured task declaration.
 
     Submit every field on initial intake and on updates. `rsi-default` uses a 3-role team
-    (`Coordinator`, `Designer`, `Supervisor`) without Task-Layer `Explorer`, `Experimenter`, or
-    separate `Checker` roles (`Supervisor` serves as independent reviewer and inner-session lead).
-    Allocate flagship reasoning models (`effort='high'` or `'xhigh'`) for `Designer` (quota 1) and
-    `Supervisor` (quota 1). Omit `Coordinator` from `agent_team.roles`. Set
-    `watchdog_interval_seconds` to the supervision polling ceiling (e.g. `300` or `600`) or `null`.
+    (`Coordinator`, `Supervisor`, `Checker`) without Task-Layer `Explorer`, `Experimenter`, or
+    `Watchdog` roles (`Supervisor` serves as unified workflow architect and inner-session lead, and
+    `Checker` independently audits `mature` promotions and final `finish` claims). Allocate flagship
+    reasoning models (`effort='high'` or `'xhigh'`) for `Supervisor` (quota 1) and `Checker`
+    (quota 1, preferentially a distinct model family when available). Omit `Coordinator` from
+    `agent_team.roles`. Set `watchdog_interval_seconds` to the supervision polling ceiling (for
+    example `300` or `600`) or `null`.
     """
     roles = task_submission.agent_team.roles
     if "Coordinator" in roles:
@@ -52,22 +54,23 @@ async def submit_task(
             raise ToolError(
                 f"Task declaration was not accepted: Unknown agent role {role_name!r}. "
                 f"Available roles in `rsi-default`: {available} "
-                "(do not allocate Task-Layer `Explorer`, `Experimenter`, or `Checker` roles; "
-                "`Designer` authors workflow directories and `Supervisor` owns inner oversight & review)."
+                "(do not allocate Task-Layer `Explorer`, `Experimenter`, or `Watchdog` roles; "
+                "`Supervisor` authors workflow directories and leads inner sessions while "
+                "`Checker` independently audits `mature` promotions and `finish` claims)."
             )
 
     has_any_lead = any(
         any(item.quota != 0 for item in roles.get(role_name, ()))
-        for role_name in ("Supervisor", "Designer")
+        for role_name in ("Supervisor", "Checker")
     )
     if not has_any_lead:
         raise ToolError(
             "Task declaration was not accepted: allocate at least one non-zero quota for "
-            "`Supervisor` and `Designer` in `agent_team.roles`."
+            "`Supervisor` and `Checker` in `agent_team.roles`."
         )
 
     effective_roles = workflow.effective_team_roles(roles)
-    for required_role in ("Supervisor", "Designer"):
+    for required_role in ("Supervisor", "Checker"):
         if not any(item.quota != 0 for item in effective_roles.get(required_role, ())):
             raise ToolError(
                 f"Task declaration was not accepted: agent_team.roles.{required_role} "
@@ -108,7 +111,6 @@ async def submit_task(
 
     await workflow.activate_from_coordinator()
     workflow.notify_operator_interrupt()
-    workflow.notify_designer_wake()
     return {"revision_number": revision.revision_number}
 
 
@@ -147,7 +149,6 @@ async def resume_workflow(*, workflow: "DefaultRsiWorkflow") -> dict[str, object
             )
     await workflow.activate_from_coordinator()
     workflow.notify_operator_interrupt()
-    workflow.notify_designer_wake()
     return {"resumed": True, "revision_number": revision.revision_number}
 
 

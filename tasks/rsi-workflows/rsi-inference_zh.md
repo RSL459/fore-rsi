@@ -15,7 +15,7 @@ forersi --session rsi-inference \
   --task tasks/rsi-workflows/rsi-inference_zh.md
 ```
 
-伴随内层任务边跑边改时，可在任务文件或对话中说明内层会话启动参数。`Supervisor` 会直接通过 Bash（`forersi run --detach ...`）启动内层任务会话，直接查阅各角色原始 `transcript.jsonl` 对话与完整源码（不在场外向内层注入业务微操，保持实验对照干净），把共性工作流缺陷派单给保持连续热会话的 `Designer`。`Designer` 核查上游调用链并完成模块化重构后提交候选目录（旧版代码自动备份至 `explorations/<id>-<name>/archive/`），经 `Supervisor` 调用 `review_workflow_candidate` 核验调用链可达性与通用性后，即可通过 `runtime/.workflow-switch` 在线热切、`forersi resume --detach --workflow <dir>` 重载或基于 `--reference` 新开会话完成实测验收。
+伴随内层任务边跑边改时，可在任务文件或对话中说明内层会话启动参数。`Supervisor` 会直接通过 Bash（`forersi run --detach ...`）启动内层任务会话，直接查阅各角色原始 `transcript.jsonl` 对话、评测产物与完整源码（不在场外向内层注入业务微操，保持实验对照干净），在 `workspaces/<id>-<name>/` 中完成模块化工作流重构并调用 `save_workflow_candidate` 执行 `<3s` 本地预检与 `explorations/<id>-<name>/archive/` 自动备份，随后通过 `runtime/.workflow-switch` 在线热切、`forersi resume --detach --workflow <dir>` 重载或基于 `--reference` 新开干净会话完成实测，最后提交 `promote_candidate` 由独立 `Checker` 终审晋级为 `mature`。
 
 ## 任务要求
 
@@ -32,7 +32,7 @@ forersi --session rsi-inference \
 
 ## Agent 团队
 
-配置 1 个 `Designer`（`effort = "high"`）与 1 个尽量选用不同厂商模型的 `Supervisor`（`effort = "high"`，负责内层生命周期管理、上线前代码审查与实跑验收），内层事件轮询上限 `watchdog_interval_seconds = 600`。
+配置 1 个 `Supervisor`（`effort = "high"`，统一负责工作流架构演进与内层生命周期管理）与 1 个尽量选用不同厂商模型的 `Checker`（`effort = "high"`，按需在全新上下文中对 `mature` 晋级与结项做独立终审），内层事件轮询上限 `watchdog_interval_seconds = 600`。
 
 ## 验证步骤
 

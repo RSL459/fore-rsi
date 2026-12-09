@@ -202,8 +202,8 @@ forersi delete --session sglang-throughput
 | 角色 | 职责 |
 | --- | --- |
 | Coordinator | 明确工作流设计目标、验证任务与资源预算，响应用户指令 |
-| Designer | 设计角色分工与协作流程，在独立工作区编写和重构候选工作流 |
-| Supervisor | 结合任务运行记录独立审查候选工作流，并在真实任务会话中验证改进效果 |
+| Supervisor | 查阅任务原始运行记录，在独立工作区编写和重构候选工作流，并在真实任务会话中切换验证改进效果 |
+| Checker | 在候选工作流晋级或会话结项前，独立审查完整工作流代码与内层任务实测结果 |
 
 验证通过的工作流既可切换到运行中的任务会话，也可通过 `forersi --workflow <dir>` 直接独立运行。
 
@@ -220,7 +220,7 @@ forersi delete --session sglang-throughput
 | --- | --- |
 | `default` | 通用五角色工作流，适用于软件工程、算法研发与开放式课题探索 |
 | `inference` | 推理优化工作流，围绕目标模型、芯片与真实并发负载协同优化算子、调度、显存管理与通信，交付定制推理代码 |
-| `rsi-default` | 三角色工作流构建与改进工作流，监督真实任务运行并迭代产出可复用的工作流目录 |
+| `rsi-default` | 三角色工作流构建与改进工作流（`Coordinator`、`Supervisor`、`Checker`），监督真实任务运行并迭代产出可复用的工作流目录 |
 | `<dir>` 或 `<file.py>` | 加载本地工作流目录、Python 文件或 `module:ClassName` 目标，编写方式见[工作流架构与自定义扩展](docs/workflows_zh.md) |
 
 ## 文档导航

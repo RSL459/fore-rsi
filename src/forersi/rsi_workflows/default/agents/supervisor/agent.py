@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the ForeRSI project
 
-"""`SupervisorAgent` driving live Layer-1 oversight, independent candidate review, and settlement."""
+"""`SupervisorAgent` driving unified workflow authoring, live Layer-1 oversight, and promotion."""
 
 from __future__ import annotations
 
@@ -23,12 +23,11 @@ from forersi.workflow_runtimes.workgroup import Workgroup
 from forersi.workflow_runtimes.workspace_provisioning import read_bounded_markdown
 
 from ...inner_session import InnerSessionSnapshot, build_compact_inner_forensics
+from ...preflight import preflight_workflow_directory
 from .tools import (
     SupervisionTurnDecision,
-    cancel_design_order,
-    dispatch_design_order,
     register_baseline_workflow,
-    review_workflow_candidate,
+    save_workflow_candidate,
     submit_supervision_turn,
 )
 
@@ -39,20 +38,19 @@ __all__ = ["SupervisorAgent"]
 
 
 class SupervisorAgent(BaseAgent):
-    """Lead supervisor owning live Layer-1 oversight, pre-cut-in review, and empirical settlement.
+    """Unified workflow architect and live Layer-1 lead in `DefaultRsiWorkflow`.
 
-    `Supervisor` inspects primary inner `transcript.jsonl` trajectories, codebases, and logs
-    directly via native file and shell tools, operates inner-session lifecycles directly in Bash
-    (`forersi` CLI and `runtime/.workflow-switch`), and uses lean MCP tools solely for workflow
-    state transitions:
+    `Supervisor` maintains one persistent warm conversation across diagnosis, workflow authoring,
+    inner-session lifecycle execution, and iterative refinement while relying on an independent
+    `Checker` for `mature` promotion and `finish`:
 
         allocate `<session>/watchdog/<agent>-review-<N>.md`
-            --> inject compact live inner metric-progress, retired-win, protocol, cohort, & transcript digest
+            --> inject live inner metric-progress, anomaly, retired-win, cohort, & transcript digest
             --> render `supervisor/bootstrap.j2` (turn 1) or `supervisor/supervise.j2`
-            --> review any `pending_confirmation` candidates (`review_workflow_candidate`)
+            --> inspect primary inner `transcript.jsonl`, full modules/callers, & raw `artifacts/`
+            --> author/refactor `workspaces/<id>-<name>/` + `save_workflow_candidate` (`<3s` preflight + `archive/rev-<k>/`)
             --> start / hot-switch / reload / stop inner session directly via Bash
-            --> dispatch non-blocking `dispatch_design_order` to `Designer` when upstream fixes are needed
-            --> write supervision report & commit `observe` / `settle_candidate` / `finish`
+            --> write supervision report & commit `observe` / `retire_candidate` / `promote_candidate` / `finish`
     """
 
     role_name = "Supervisor"
@@ -69,18 +67,17 @@ class SupervisorAgent(BaseAgent):
         *,
         workflow: DefaultRsiWorkflow,
     ) -> None:
-        """Bind transactional review, order-dispatch, settlement, and knowledge-base MCP tools."""
+        """Bind baseline registration, candidate save/preflight, turn submission, and KB MCP tools."""
         self.workflow = workflow
         self.reports = WatchdogReports(workflow.session_directory)
         self.review_number = workflow.checkpoint.supervisor_review_number
         self.review_path: Path | None = None
+        self.active_candidate_id: str | None = None
         self.last_decision: SupervisionTurnDecision | None = None
-        self.turn_initial_pending_reviews: tuple[str, ...] = ()
         tools = [
             register_agent_tool(register_baseline_workflow, supervisor=self),
-            register_agent_tool(dispatch_design_order, supervisor=self),
-            register_agent_tool(cancel_design_order, supervisor=self),
-            register_agent_tool(review_workflow_candidate, supervisor=self),
+            register_agent_tool(save_workflow_candidate, supervisor=self),
+            register_agent_tool(preflight_workflow_directory, caller=self),
             register_agent_tool(submit_supervision_turn, supervisor=self),
             register_agent_tool(record_knowledge_entry, knowledge_base=workflow.knowledge_base),
             register_agent_tool(remove_knowledge_entry, knowledge_base=workflow.knowledge_base),
@@ -98,8 +95,8 @@ class SupervisorAgent(BaseAgent):
         )
 
     def active_usage_node_ids(self) -> tuple[str, ...]:
-        """Attribute active supervision token spend to the candidate currently under observation."""
-        cid = self.workflow.checkpoint.observing_candidate_id
+        """Attribute supervision and authoring token spend to the active or observed candidate."""
+        cid = self.active_candidate_id or self.workflow.checkpoint.observing_candidate_id
         return (cid,) if cid else ()
 
     async def run_supervision_turn(
@@ -110,7 +107,7 @@ class SupervisorAgent(BaseAgent):
         inner_snapshot: InnerSessionSnapshot | None,
         feedback: str | None = None,
     ) -> SupervisionTurnDecision:
-        """Execute one reactive supervision and review turn and return its `SupervisionTurnDecision`."""
+        """Execute one reactive supervision and workflow authoring turn."""
         reset_limit = (
             self.workflow.role_conversation_reset_tokens(self.role_name, continuous=True)
             or 180_000
@@ -120,50 +117,17 @@ class SupervisorAgent(BaseAgent):
         self.review_number = max(self.review_number, published_count) + 1
         review_path = self.reports.start_review(self.agent_name, self.review_number)
         self.review_path = review_path
+        self.active_candidate_id = self.workflow.checkpoint.observing_candidate_id
         self.last_decision = None
 
         await self.workflow.ensure_fresh_report()
         pool_items: list[ExplorationItem] = self.workflow.exploration_pool.list()
-        pending_review_candidates = [
-            it for it in pool_items if it.status == "pending_confirmation"
-        ]
-        self.turn_initial_pending_reviews = tuple(
-            it.exploration_id for it in pending_review_candidates if it.exploration_id is not None
-        )
-        approved_candidates = [it for it in pool_items if it.status == "approved"]
-
-        pending_review_bundles: list[dict[str, object]] = []
-        for cand in pending_review_candidates:
-            assert cand.exploration_id is not None
-            item_dir = self.workflow.exploration_pool.item_directory(
-                cand.exploration_id, cand.name
-            )
-            patch_path = item_dir / "workspace.patch"
-            record_path = item_dir / cand.exploration_record_path
-            pending_review_bundles.append(
-                {
-                    "candidate": cand,
-                    "item_dir": item_dir,
-                    "archive_dir": item_dir / "archive",
-                    "patch_path": patch_path,
-                    "patch_excerpt": read_bounded_markdown(patch_path, max_chars=8_000),
-                    "record_path": record_path,
-                    "record_excerpt": read_bounded_markdown(record_path, max_chars=6_000),
-                }
-            )
-
-        is_bootstrap = (
-            self.workflow.exploration_pool.is_empty()
-            and not self.workflow.checkpoint.design_orders
-        )
+        is_bootstrap = self.workflow.exploration_pool.is_empty()
         template_name = "supervisor/bootstrap.j2" if is_bootstrap else "supervisor/supervise.j2"
         inner_digest = build_compact_inner_forensics(
             self.workflow.session_directory.parent,
             self.workflow.checkpoint.active_inner_session,
         )
-        orders_payload = [
-            order.model_dump(mode="json") for order in self.workflow.checkpoint.design_orders
-        ]
         context = {
             "revision": revision.revision_number,
             "task_file": revision.revision_file_path.resolve(),
@@ -173,10 +137,8 @@ class SupervisorAgent(BaseAgent):
             "active_inner_session": self.workflow.checkpoint.active_inner_session,
             "managed_inner_sessions": tuple(self.workflow.checkpoint.managed_inner_sessions),
             "observing_candidate_id": self.workflow.checkpoint.observing_candidate_id,
-            "design_orders": orders_payload,
-            "pending_review_bundles": pending_review_bundles,
-            "approved_candidates": approved_candidates,
             "feedback": feedback,
+            "baseline_path": self.workflow.baseline_workspace_path(),
             "profile_path": self.workflow.profile_path,
             "profile_excerpt": read_bounded_markdown(self.workflow.profile_path, max_chars=8_000),
             "pool_items": pool_items,
@@ -187,6 +149,7 @@ class SupervisorAgent(BaseAgent):
             "reference_sessions": self.workflow.reference_sessions,
             "stop_conditions": tuple(revision.task_submission.constraints.stop_conditions),
             "budget_status": self.workflow.task.budget_status(),
+            "save_tool": save_workflow_candidate.__name__,
             "tool": submit_supervision_turn.__name__,
         }
         prompt = merge_prompts(
@@ -199,9 +162,9 @@ class SupervisorAgent(BaseAgent):
             prompt,
             self.supervise_tools,
             retry_prompt=(
-                "Complete any pending candidate reviews (`review_workflow_candidate`), write your "
-                f"supervision report to `{review_path}`, and submit its absolute path via "
-                f"`{submit_supervision_turn.__name__}`."
+                f"Save any modified workflow candidate (`{save_workflow_candidate.__name__}`), "
+                f"write your supervision report to `{review_path}`, and submit its absolute path "
+                f"via `{submit_supervision_turn.__name__}`."
             ),
         )
         if not submitted or self.last_decision is None:

@@ -1346,6 +1346,13 @@ class ExplorationSubflow:
 
         reason = review["reason"]
         if not review["approved"]:
+            if review.get("invalidate_measurements") and not is_baseline:
+                pool.invalidate_measurements(exploration_item_id, reason)
+                reclaim_retired_workspaces(
+                    pool,
+                    self.workflow.workspaces_directory,
+                    shared_cache=self.workflow.shared_cache,
+                )
             heading = (
                 "Baseline #0 publication rejected — revise #0"
                 if is_baseline

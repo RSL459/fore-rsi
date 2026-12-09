@@ -5105,9 +5105,7 @@ def verify_builtin_workflows_and_prompts() -> None:
                     "active_inner_session": "inner-s1",
                     "managed_inner_sessions": ("inner-s1",),
                     "observing_candidate_id": "1",
-                    "design_orders": [],
-                    "pending_review_bundles": [],
-                    "approved_candidates": [],
+                    "baseline_path": scratch / "0-base",
                     "inner_snapshot": {"state": "running", "total_items": 2},
                     "inner_digest": None,
                     "budget_status": {"remaining_seconds": 3600},
@@ -5115,45 +5113,50 @@ def verify_builtin_workflows_and_prompts() -> None:
                     "pool_items": [sample_item],
                     "profile_excerpt": "# Workflow Profile\n",
                     "review_path": scratch / "supervisor-review-2.md",
+                    "workspaces_directory": scratch / "workspaces",
+                    "output_directory": scratch,
+                    "save_tool": "save_workflow_candidate",
                     "tool": "submit_supervision_turn",
                 },
             ),
-            "designer/system": rsi_wf.render_role_prompt(
-                "designer/system.j2", {"role_name": "Designer"}
+            "checker/system": rsi_wf.render_role_prompt(
+                "checker/system.j2", {"role_name": "Checker"}
             ),
-            "designer/design_workflow": rsi_wf.render_role_prompt(
-                "designer/design_workflow.j2",
+            "checker/check_workflow": rsi_wf.render_role_prompt(
+                "checker/check_workflow.j2",
                 {
                     "revision": 1,
                     "task_file": scratch / "task.md",
-                    "order": {
-                        "order_id": "D1",
-                        "title": "Add fast boundary probe",
-                        "parent_exploration_ids": ["0"],
-                        "symmetric_paths": ["C=1 alongside C=16"],
-                    },
-                    "is_cold_start_order": False,
-                    "existing_candidate": None,
-                    "existing_archive_dir": None,
-                    "review_feedback": None,
-                    "baseline_path": scratch / "0-base",
-                    "workspaces_directory": scratch / "workspaces",
+                    "is_finish": False,
+                    "candidate": sample_item,
+                    "archive_dir": scratch / "explorations" / "1-cand" / "archive",
+                    "patch_path": scratch / "explorations" / "1-cand" / "workspace.patch",
+                    "patch_excerpt": "--- a/workflow.py\n+++ b/workflow.py\n",
+                    "record_path": scratch / "explorations" / "1-cand" / "record.md",
+                    "record_excerpt": "# Candidate #1\n",
+                    "analysis_summary": "Verified clean workflow upgrade.",
+                    "experiment_summary": "0 crashes across inner cohort.",
+                    "proposed_measurements": [],
+                    "confirmed_stop_condition": None,
+                    "stop_conditions": ("Zero defect recurrence verified.",),
                     "active_inner_session": "inner-s1",
+                    "inner_snapshot": {"state": "running", "total_items": 2},
                     "inner_digest": None,
+                    "baseline_path": scratch / "0-base",
                     "profile_excerpt": "# Workflow Profile\n",
                     "pool_items": [sample_item],
-                    "tool": "submit_workflow_candidate",
+                    "tool": "submit_workflow_check",
                 },
             ),
         }
         if any(not txt.strip() for txt in rsi_renders.values()):
             raise AssertionError("Empty rendered role prompt in `rsi-default` workflow.")
         if (
-            "dispatch_design_order" not in rsi_renders["supervisor/system"]
-            or "review_workflow_candidate" not in rsi_renders["supervisor/system"]
-            or "preflight_workflow_directory" not in rsi_renders["designer/system"]
+            "save_workflow_candidate" not in rsi_renders["supervisor/system"]
+            or "preflight_workflow_directory" not in rsi_renders["supervisor/system"]
+            or "submit_workflow_check" not in rsi_renders["checker/system"]
         ):
-            raise AssertionError("`rsi-default` prompts missing core Supervisor/Designer references.")
+            raise AssertionError("`rsi-default` prompts missing core Supervisor/Checker references.")
 
 
 async def verify_directory_workflow_and_live_switching() -> None:
@@ -5170,7 +5173,6 @@ async def verify_directory_workflow_and_live_switching() -> None:
     )
     from forersi.config import Config
     from forersi.rsi_workflows.default.subflows import (
-        execute_design_order,
         execute_supervision_decision,
     )
     from forersi.task_workflows.default.agents.checker.agent import CheckerAgent
@@ -5581,17 +5583,18 @@ async def verify_directory_workflow_and_live_switching() -> None:
         # full Layer-2 `DefaultRsiWorkflow` (`--workflow rsi-default`) loop + `AgentTeamGraph` UI.
         from forersi.reporting.task_report import write_task_report
         from forersi.rsi_workflows.default.agents import (
-            DesignerAgent,
-            SupervisorAgent,
+            CheckerAgent as RsiCheckerAgent,
         )
-        from forersi.rsi_workflows.default.agents.designer import (
-            DesignerSubmission,
-            submit_workflow_candidate,
+        from forersi.rsi_workflows.default.agents import (
+            SupervisorAgent,
+            WorkflowCheckDecision,
+        )
+        from forersi.rsi_workflows.default.agents.checker import (
+            submit_workflow_check,
         )
         from forersi.rsi_workflows.default.agents.supervisor import (
-            dispatch_design_order,
             register_baseline_workflow,
-            review_workflow_candidate,
+            save_workflow_candidate,
             submit_supervision_turn,
         )
         from forersi.rsi_workflows.default.archival import copy_workflow_tree
@@ -5672,7 +5675,7 @@ async def verify_directory_workflow_and_live_switching() -> None:
         )
         if (
             not pf_rsi_self["ok"]
-            or pf_rsi_self["roles"] != ["Coordinator", "Designer", "Supervisor"]
+            or pf_rsi_self["roles"] != ["Checker", "Coordinator", "Supervisor"]
             or pf_rsi_self["step_templates_verified"] != 4
             or pf_rsi_self["issues"]
         ):
@@ -5957,9 +5960,11 @@ async def verify_directory_workflow_and_live_switching() -> None:
             cache_directory=scratch / "cache",
         )
         ev_roles = {
-            "Designer": [AgentAllocation(harness="pi", model="gpt-5.4", effort="xhigh", quota=1)],
             "Supervisor": [
                 AgentAllocation(harness="claude", model="claude-opus-4-6", effort="high", quota=1)
+            ],
+            "Checker": [
+                AgentAllocation(harness="pi", model="gpt-5.4", effort="xhigh", quota=1)
             ],
         }
         ev_rev = outer_wf.task.publish_task(
@@ -5984,7 +5989,7 @@ async def verify_directory_workflow_and_live_switching() -> None:
             )
         )
         sup_wg = outer_wf.workgroups.ensure("supervisors")
-        des_wg = outer_wf.workgroups.ensure("designers")
+        chk_wg = outer_wf.workgroups.ensure("checkers")
         supervisor = SupervisorAgent(
             "supervisor",
             sup_wg,
@@ -5992,22 +5997,28 @@ async def verify_directory_workflow_and_live_switching() -> None:
             workflow=outer_wf,
         )
         sup_wg.agents["supervisor"] = supervisor
-        designer = DesignerAgent(
-            "designer",
-            des_wg,
+        rsi_checker = RsiCheckerAgent(
+            "checker",
+            chk_wg,
             AgentConfig(harness="pi", model="gpt-5.4", effort="xhigh"),
             workflow=outer_wf,
         )
-        des_wg.agents["designer"] = designer
+        chk_wg.agents["checker"] = rsi_checker
         outer_wf.publish_agent_states()
 
-        # Populate realistic inner `ExplorationPool` with `#0` ceiling, `#1` zero-valid crash, and `#2`
-        # retired sub-metric near-winner (`beats_any_mature_frontier=True`) to verify progress and crash diagnostics!
+        # Populate realistic inner `ExplorationPool` with `#0` ceiling, `#1` zero-valid crash, `#2`
+        # retired sub-metric near-winner (`beats_any_mature_frontier=True`), and `#3` survivorship-biased
+        # truncated leader (`+50%` interactivity alongside `-40%` throughput) to verify `invalidate_measurements`
+        # purges distorted `"valid"` and `"reference"` numbers to `status="failed"` (`value=None`)!
         from forersi.workflow_runtimes.experiment_report import (
             ExperimentMetricResult,
             MetricTarget,
         )
         from forersi.workflow_runtimes.exploration_pool import ExplorationPool
+        from forersi.workflow_runtimes.trajectory_digest import (
+            detect_pool_measurement_anomalies,
+            find_retired_submetric_wins,
+        )
 
         inner_pool = ExplorationPool(inner_live_dir)
         inner_pool.add(
@@ -6105,6 +6116,80 @@ async def verify_directory_workflow_and_live_switching() -> None:
             task_revision_number=1,
             record_entry="# Node #2\n",
         )
+        trunc_id = inner_pool.add(
+            ExplorationItem(
+                name="GraceCutoffTruncated",
+                description="Truncated 11/16 requests at 330s grace cutoff.",
+                parent_exploration_ids=["0"],
+                status="retired",
+                workflow_source="inference",
+                adopted_conditions=["c16"],
+                measurements=[
+                    ExperimentMetricResult(
+                        condition="c16",
+                        metric="throughput",
+                        unit="tok/s",
+                        direction="higher",
+                        status="valid",
+                        value=125.0,
+                        evidence="trunc.json (11/16 completed)",
+                    ),
+                    ExperimentMetricResult(
+                        condition="c16",
+                        metric="p95_interactivity",
+                        unit="tok/s",
+                        direction="higher",
+                        status="valid",
+                        value=162.0,
+                        evidence="trunc.json (11/16 completed)",
+                    ),
+                    ExperimentMetricResult(
+                        condition="c16",
+                        metric="p95_interactivity",
+                        unit="tok/s",
+                        direction="higher",
+                        status="reference",
+                        value=175.0,
+                        evidence="trunc_downgraded.json",
+                    ),
+                ],
+                analysis_summary="Inflated p95_interactivity from dropped heavy sessions.",
+            ),
+            task_revision_number=1,
+            record_entry="# Node #3\n",
+        )
+        before_cat = {
+            (str(r["condition"]), str(r["metric"])): r for r in inner_pool.comparison_catalog()
+        }
+        if (
+            before_cat[("c16", "p95_interactivity")].get("best_value") != 162.0
+            or before_cat[("c16", "p95_interactivity")].get("best_reference_value") != 175.0
+            or not detect_pool_measurement_anomalies(inner_pool.list())
+        ):
+            raise AssertionError(
+                f"Expected polluted catalog & split-signal truncation anomaly on #3 before invalidation: {before_cat}"
+            )
+        invalidated_conds = inner_pool.invalidate_measurements(
+            trunc_id,
+            "330s grace cutoff dropped 5/16 heavy sessions",
+        )
+        purged_item = inner_pool.get(trunc_id)
+        after_cat = {
+            (str(r["condition"]), str(r["metric"])): r for r in inner_pool.comparison_catalog()
+        }
+        if (
+            invalidated_conds != ["c16"]
+            or purged_item.adopted_conditions
+            or any(m.status != "failed" or m.value is not None for m in purged_item.measurements)
+            or not all("[invalidated " in (m.evidence or "") for m in purged_item.measurements)
+            or after_cat[("c16", "p95_interactivity")].get("best_value") != 116.0
+            or after_cat[("c16", "p95_interactivity")].get("best_reference_value") is not None
+            or any(w["id"] == trunc_id for w in find_retired_submetric_wins(inner_pool.list()))
+        ):
+            raise AssertionError(
+                f"Expected `invalidate_measurements` to rewrite distorted valid/reference rows to failed (value=None) and heal catalog: {purged_item}, {after_cat}"
+            )
+
         # Verify live in-flight transcript head/grep inspection (`offset_chars=0` Turn-1 head + grep) & trajectory digest!
         inner_digest = await inspect_session_trajectories(
             mode="digest",
@@ -6135,11 +6220,11 @@ async def verify_directory_workflow_and_live_switching() -> None:
             or head_slice.get("offset_chars") != 0
             or len(dig_exp.get("retired_submetric_wins", ())) != 1  # type: ignore[union-attr]
             or dig_exp["retired_submetric_wins"][0]["id"] != "2"  # type: ignore[index]
-            or dig_exp["ruler_and_protocol_forensics"]["zero_valid_crash_count"] != 1  # type: ignore[index]
+            or dig_exp["ruler_and_protocol_forensics"]["zero_valid_crash_count"] != 2  # type: ignore[index]
             or len(dig_exp.get("workflow_cohorts", ())) != 1  # type: ignore[union-attr]
         ):
             raise AssertionError(
-                f"Expected Layer-2 trajectory digest (retired sub-metric win #2, crash count 1, cohorts, head slice): {inner_digest}"
+                f"Expected Layer-2 trajectory digest (retired sub-metric win #2, crash count 2, cohorts, head slice): {inner_digest}"
             )
 
         # Verify zero-LLM `InnerSessionMonitor` wakes immediately on `early_first_wave_activity`.
@@ -6180,71 +6265,85 @@ async def verify_directory_workflow_and_live_switching() -> None:
             raise AssertionError(f"Expected `early_first_wave_activity` wakeup, got {wake_tags}")
 
         # Verify cold-start initial workflow creation (`parent_exploration_ids=[]`) when no
-        # starting workflow exists yet: `Supervisor` dispatches `D1` -> `Designer` authors `#0` v1!
+        # starting workflow exists yet: `Supervisor` authors `#0` v1 -> `Checker` audits & promotes to `mature`!
         cold_wf = forersi.DefaultRsiWorkflow(
             WorkflowConfig(workflow_name="rsi-default"),
             ev_outputs / "cold-start-rsi",
             cache_directory=scratch / "cache",
         )
-        cold_wf.task.publish_task(ev_rev.task_submission)
+        cold_rev = cold_wf.task.publish_task(ev_rev.task_submission)
         cold_sup = SupervisorAgent(
             "supervisor",
             cold_wf.workgroups.ensure("supervisors"),
             AgentConfig(harness="claude", model="claude-opus-4-6", effort="high"),
             workflow=cold_wf,
         )
-        cold_des = DesignerAgent(
-            "designer",
-            cold_wf.workgroups.ensure("designers"),
+        cold_chk = RsiCheckerAgent(
+            "checker",
+            cold_wf.workgroups.ensure("checkers"),
             AgentConfig(harness="pi", model="gpt-5.4", effort="xhigh"),
             workflow=cold_wf,
         )
-        cold_order_res = await dispatch_design_order(
-            title="Design initial custom domain workflow v1",
-            primary_evidence="Cold-start task specification with zero pre-existing workflow.",
-            upstream_root_cause="Target domain lacks an initial workflow directory.",
-            symmetric_paths=["run alongside resume"],
-            acceptance_criteria="Clean DefaultWorkflow v1 passing <5s preflight.",
-            parent_exploration_ids=[],
-            recommended_switch_tier="new_session",
-            supervisor=cold_sup,
-        )
-        if cold_order_res["order_id"] != "D1" or cold_order_res["parent_exploration_ids"] != []:
-            raise AssertionError(f"Expected cold-start `D1` with empty parents: {cold_order_res}")
-        cold_des.active_order_id = "D1"
         cold_staged_dir = cold_wf.workspaces_directory / "staged-v1"
         materialize_starter_workflow(cold_staged_dir, workflow_slug="cold-start-v1")
-        cold_des.step_tool_calls = StepToolCalls(cold_des.design_tools, attempt_number=1)
-        cold_sub = await submit_workflow_candidate(
+        cold_sub = await save_workflow_candidate(
             code_workspace_path=str(cold_staged_dir),
             name="ColdStartV1",
-            description="Initial v1 workflow built from scratch by Designer.",
+            description="Initial v1 workflow built from scratch by Supervisor.",
             parent_exploration_ids=[],
             record_markdown="# Cold-Start #0\n",
             summary="Authored initial v1 workflow and profile.",
             forward_deduction="Establishes clean 5-role DefaultWorkflow baseline.",
             recommended_switch_tier="new_session",
             updated_profile_markdown="# Cold-Start Workflow Profile\n\n- Initial v1 baseline.\n",
-            designer=cold_des,
-        )
-        cold_rev_res = await review_workflow_candidate(
-            candidate_id="0",
-            approved=True,
-            summary="Approved cold-start #0 v1 for initial trial run.",
             supervisor=cold_sup,
+        )
+        cold_rep_path = cold_sup.reports.start_review("supervisor", 1)
+        cold_sup.review_path = cold_rep_path
+        write_private_text(cold_rep_path, "# Cold-Start Supervision Review 1\n")
+        cold_sup.step_tool_calls = StepToolCalls(cold_sup.supervise_tools, attempt_number=1)
+        await submit_supervision_turn(
+            report_path=str(cold_rep_path),
+            action="promote_candidate",
+            candidate_id="0",
+            analysis_summary="Verified initial cold-start #0 v1 preflight and trial baseline.",
+            supervisor=cold_sup,
+        )
+
+        async def approve_cold_start(*args: Any, **kwargs: Any) -> WorkflowCheckDecision:
+            _ = (args, kwargs)
+            cold_chk.step_tool_calls = StepToolCalls(cold_chk.check_tools, attempt_number=1)
+            await submit_workflow_check(
+                approved=True,
+                reason="Independent Checker verified clean cold-start #0 v1 architecture.",
+                checker=cold_chk,
+            )
+            assert cold_chk.last_decision is not None
+            return cold_chk.last_decision
+
+        cold_chk.review_workflow_submission = approve_cold_start  # type: ignore[method-assign]
+        assert cold_sup.last_decision is not None
+        await execute_supervision_decision(
+            cold_wf,
+            cold_rev,
+            cold_sup.last_decision,
+            supervisor=cold_sup,
+            checker=cold_chk,
         )
         if (
             cold_sub["candidate_id"] != "0"
             or cold_sub["revision"] != 1
-            or cold_rev_res["status"] != "approved"
+            or not cold_wf.checkpoint.cold_start_baseline
+            or cold_wf.exploration_pool.get("0").status != "mature"
+            or cold_wf.exploration_pool.get("0").checker_name != "checker"
             or not cold_wf.profile_path.is_file()
         ):
             raise AssertionError(
-                f"Expected cold-start #0 creation, archival, and approval to succeed: {cold_sub}, {cold_rev_res}"
+                f"Expected cold-start #0 creation, archival, and independent Checker mature promotion to succeed: {cold_sub}"
             )
 
         # Turn 1 (existing workflow evolution): Register `#0` baseline (`inference`) with concise
-        # `shared/workflow_profile.md`, verify prior-code archival across rework & inner switching!
+        # `shared/workflow_profile.md`, verify prior-code archival across `Checker` rework & inner switching!
         wf_metric_targets = [
             MetricTarget(
                 condition="inner-a100",
@@ -6293,9 +6392,9 @@ async def verify_directory_workflow_and_live_switching() -> None:
         )
 
         # Verify clean Layer-2 / Layer-1 isolation (no out-of-band `.supervisor-steer` backdoor),
-        # two-tier wakeup signal filtering (urgent `evolved_hook_error` bypasses routine debounce
-        # while a single benign `tool_rejections=+1` mutex race does not wake `Supervisor`), and
-        # per-member `agent_conversations` transcript discovery!
+        # two-tier wakeup signal filtering (urgent `evolved_hook_error` and `measurement_anomaly_detected`
+        # bypass routine debounce while a single benign `tool_rejections=+1` mutex race does not wake
+        # `Supervisor`), and per-member `agent_conversations` transcript discovery!
         from forersi.rsi_workflows.default.inner_session import (
             InnerSessionSnapshot,
             build_compact_inner_forensics,
@@ -6363,6 +6462,16 @@ async def verify_directory_workflow_and_live_switching() -> None:
             friction_events=1,
             evolved_hook_errors=1,
         )
+        snap_anomaly = InnerSessionSnapshot(
+            session_name=inner_live_name,
+            session_directory=str(inner_live_dir),
+            exists=True,
+            state="running",
+            has_transcripts=True,
+            baseline_settled=True,
+            total_items=4,
+            measurement_anomalies_count=1,
+        )
         if evaluate_wakeup_reasons(
             snap_base,
             snap_mutex_noise,
@@ -6381,190 +6490,53 @@ async def verify_directory_workflow_and_live_switching() -> None:
             allow_routine=False,
         ):
             raise AssertionError("Urgent `evolved_hook_error` must wake immediately during routine debounce")
-        # Re-bind `inner_live_name` as active inner session and dispatch a non-blocking `DesignOrder`
-        # from `Supervisor` to `Designer`!
+        if "measurement_anomaly_detected(count=1)" not in evaluate_wakeup_reasons(
+            snap_base,
+            snap_anomaly,
+            event_target=1,
+            early_wave_already_seen=True,
+            baseline_already_seen=True,
+            allow_routine=False,
+        ):
+            raise AssertionError("Urgent `measurement_anomaly_detected` must wake immediately during routine debounce")
+
+        # Drive unified `Supervisor` + independent `Checker` loop with prior-code archival:
+        # Round 1: `Supervisor` authors `#1` (`save_workflow_candidate` -> `archive/rev-1/`), deploys it
+        #          onto `inner_live_dir` (archiving prior inner workflow under `runtime/workflow_archive/`),
+        #          and submits `promote_candidate` -> independent `Checker` rejects (`approved=False`),
+        #          queuing `checker_rework_requested`!
+        # Round 2: `Supervisor` updates `#1` in place (`save_workflow_candidate(candidate_id=cid)` ->
+        #          `archive/rev-2/` + `rev-2.from-rev-1.patch`, preserving `archive/rev-1/` intact!) ->
+        #          `Checker` approves (`approved=True`, settling `mature` + confirming stop condition)!
         outer_wf.bind_active_inner_session(inner_live_name)
-        order_res = await dispatch_design_order(
-            title="Add fast multi-concurrency boundary probe contract",
-            primary_evidence="inner-live-sglang #1 crashed at C=16 verify_mask.fits(bs) after skipping fast check.",
-            upstream_root_cause="Explorer exploration prompt lacked explicit <30s boundary-shape trigger contract.",
-            symmetric_paths=["C=1 alongside C=16", "retry_experiment alongside initial exploration"],
-            acceptance_criteria="0 crashes across C=1 and C=16 post-switch cohorts.",
+        staged_ws = outer_wf.workspaces_directory / "staged-fast-probe"
+        copy_workflow_tree(base_ws_path, staged_ws)
+        (staged_ws / "prompts" / "explorer" / "exploration.j2").write_text(
+            '{% extends "inference/explorer/exploration.j2" %}\n'
+            "{% block extra_context_paths %}{{ super() }}FAST_BOUNDARY_PROBE_V1\n{% endblock %}\n",
+            encoding="utf-8",
+        )
+        sub_res = await save_workflow_candidate(
+            code_workspace_path=str(staged_ws),
+            name="FastProbeContract",
+            description="Equip Explorer with concise fast-probe contract before cluster queue.",
+            parent_exploration_ids=["0"],
+            record_markdown="# Candidate #1\n\nRefactor `explorer/exploration.j2` cleanly.\n",
+            summary="Added concise <30s multi-concurrency boundary probe contract.",
+            forward_deduction="Filters shape crashes in <30s before Experimenter GPU lease.",
             recommended_switch_tier="hot_switch",
             supervisor=supervisor,
         )
-        if order_res["order_id"] != "D1" or not outer_wf.designer_wake.is_set():
-            raise AssertionError(f"Expected `dispatch_design_order` to enqueue D1 and wake Designer: {order_res}")
-
-        from mcp.server.mcpserver.exceptions import ToolError
-
-        # Drive `Designer` + `Supervisor` review loop with prior-code archival:
-        # Round 1: `Designer` authors `#1` (`archive/rev-1/`) -> `Supervisor` requests rework (`approved=False`)
-        # Round 2: `Designer` modifies `#1` in-session (`archive/rev-2/` + `rev-2.from-rev-1.patch`, while
-        #          `archive/rev-1/` preserves the unmodified prior code!) -> `Supervisor` approves (`approved=True`)!
-        des_turn_count = 0
-        created_cid = ""
-        created_ws = Path()
-
-        async def fake_designer_turn(
-            revision_arg: Any, *, order: Any, review_feedback: str | None = None
-        ) -> DesignerSubmission:
-            nonlocal des_turn_count, created_cid, created_ws
-            _ = revision_arg
-            des_turn_count += 1
-            designer.active_order_id = order.order_id
-            designer.active_candidate_id = order.candidate_id
-            designer.step_tool_calls = StepToolCalls(designer.design_tools, attempt_number=1)
-            if des_turn_count == 1:
-                staged_ws = outer_wf.workspaces_directory / "1-FastProbeContract"
-                copy_workflow_tree(base_ws_path, staged_ws)
-                (staged_ws / "prompts" / "explorer" / "exploration.j2").write_text(
-                    '{% extends "inference/explorer/exploration.j2" %}\n'
-                    "{% block extra_context_paths %}{{ super() }}FAST_BOUNDARY_PROBE_V1\n{% endblock %}\n",
-                    encoding="utf-8",
-                )
-                sub_res = await submit_workflow_candidate(
-                    code_workspace_path=str(staged_ws),
-                    name="FastProbeContract",
-                    description="Equip Explorer with concise fast-probe contract before cluster queue.",
-                    parent_exploration_ids=order.parent_exploration_ids,
-                    record_markdown="# Candidate #1\n\nRefactor `explorer/exploration.j2` cleanly.\n",
-                    summary="Added concise <30s multi-concurrency boundary probe contract.",
-                    forward_deduction="Filters shape crashes in <30s before Experimenter GPU lease.",
-                    recommended_switch_tier="hot_switch",
-                    designer=designer,
-                )
-                created_cid = str(sub_res["candidate_id"])
-                created_ws = Path(str(sub_res["workspace_path"]))
-            else:
-                if not review_feedback or "retry_experiment" not in review_feedback:
-                    raise AssertionError(f"Expected Supervisor rework feedback on round 2: {review_feedback}")
-                (created_ws / "prompts" / "explorer" / "exploration.j2").write_text(
-                    '{% extends "inference/explorer/exploration.j2" %}\n'
-                    "{% block extra_context_paths %}{{ super() }}FAST_BOUNDARY_PROBE_ALL_SYMMETRIC_PATHS\n{% endblock %}\n",
-                    encoding="utf-8",
-                )
-                await submit_workflow_candidate(
-                    candidate_id=created_cid,
-                    summary="Added concise <30s multi-concurrency boundary probe contract across symmetric paths.",
-                    forward_deduction="Filters shape crashes in <30s before Experimenter GPU lease without queuing delay.",
-                    recommended_switch_tier="hot_switch",
-                    designer=designer,
-                )
-            assert designer.last_submission is not None
-            return designer.last_submission
-
-        designer.run_design_turn = fake_designer_turn  # type: ignore[method-assign]
-        round1_order = await execute_design_order(
-            outer_wf,
-            ev_rev,
-            outer_wf.checkpoint.design_orders[0],
-            designer=designer,
-            was_rework=False,
-        )
-        cid = created_cid
-        cand_ws = created_ws
+        cid = str(sub_res["candidate_id"])
+        cand_ws = Path(str(sub_res["workspace_path"]))
         cand_item_dir = outer_wf.exploration_pool.item_directory(cid, "FastProbeContract")
         if (
-            round1_order.status != "awaiting_review"
-            or cand_ws.name != "1-FastProbeContract"
-            or outer_wf.exploration_pool.get(cid).status != "pending_confirmation"
+            cand_ws.name != "1-FastProbeContract"
+            or staged_ws.exists()
+            or outer_wf.exploration_pool.get(cid).status != "exploring"
             or not (cand_item_dir / "archive" / "rev-1" / "prompts" / "explorer" / "exploration.j2").is_file()
-            or "designer_candidate_submitted" not in outer_wf.checkpoint.pending_wake_reasons
         ):
-            raise AssertionError(f"Expected Round-1 Designer submission & rev-1 archival: {round1_order}")
-
-        # Verify `Supervisor` cannot skip reviewing a `pending_confirmation` candidate at turn start,
-        # then requests rework (`approved=False`) and `Designer` delivers `rev-2` preserving `rev-1`!
-        supervisor.turn_initial_pending_reviews = (cid,)
-        rev1_path = supervisor.reports.start_review("supervisor", 1)
-        supervisor.review_path = rev1_path
-        write_private_text(rev1_path, "# Supervision Review 1\n")
-        supervisor.step_tool_calls = StepToolCalls(supervisor.supervise_tools, attempt_number=1)
-        blocked_unreviewed = False
-        try:
-            await submit_supervision_turn(
-                report_path=str(rev1_path),
-                action="observe",
-                supervisor=supervisor,
-            )
-        except ToolError:
-            blocked_unreviewed = True
-        if not blocked_unreviewed:
-            raise AssertionError("Expected `submit_supervision_turn` to require reviewing pending candidates.")
-
-        rework_res = await review_workflow_candidate(
-            candidate_id=cid,
-            approved=False,
-            summary="Sweep symmetric `retry_experiment` path alongside initial `exploration.j2`.",
-            supervisor=supervisor,
-        )
-        if (
-            rework_res["order_status"] != "rework_requested"
-            or not outer_wf.designer_wake.is_set()
-            or "designer_candidate_submitted" in outer_wf.checkpoint.pending_wake_reasons
-        ):
-            raise AssertionError(f"Expected `review_workflow_candidate(approved=False)` to queue rework: {rework_res}")
-
-        round2_order = await execute_design_order(
-            outer_wf,
-            ev_rev,
-            outer_wf.checkpoint.design_orders[0],
-            designer=designer,
-            was_rework=True,
-        )
-        rev1_saved_tpl = (
-            cand_item_dir / "archive" / "rev-1" / "prompts" / "explorer" / "exploration.j2"
-        ).read_text(encoding="utf-8")
-        rev2_saved_tpl = (
-            cand_item_dir / "archive" / "rev-2" / "prompts" / "explorer" / "exploration.j2"
-        ).read_text(encoding="utf-8")
-        inc_patch = (cand_item_dir / "archive" / "rev-2.from-rev-1.patch").read_text(encoding="utf-8")
-        full_patch = (cand_item_dir / "workspace.patch").read_text(encoding="utf-8")
-        if (
-            des_turn_count != 2
-            or round2_order.rework_rounds != 1
-            or "FAST_BOUNDARY_PROBE_V1" not in rev1_saved_tpl
-            or "FAST_BOUNDARY_PROBE_ALL_SYMMETRIC_PATHS" in rev1_saved_tpl
-            or "FAST_BOUNDARY_PROBE_ALL_SYMMETRIC_PATHS" not in rev2_saved_tpl
-            or "-{% block extra_context_paths %}{{ super() }}FAST_BOUNDARY_PROBE_V1" not in inc_patch
-            or "FAST_BOUNDARY_PROBE_ALL_SYMMETRIC_PATHS" not in full_patch
-        ):
-            raise AssertionError(
-                "Expected automatic archival to preserve prior `rev-1` code intact alongside `rev-2` & incremental patch."
-            )
-
-        # Verify `Supervisor` cannot observe/deploy an unapproved (`exploring`) candidate, then
-        # approves `#1` and hot-switches it onto `inner_live_dir` (which automatically archives
-        # the inner session's prior active workflow directory under `runtime/workflow_archive/`)!
-        supervisor.turn_initial_pending_reviews = ()
-        blocked_unapproved_obs = False
-        supervisor.step_tool_calls = StepToolCalls(supervisor.supervise_tools, attempt_number=1)
-        try:
-            await submit_supervision_turn(
-                report_path=str(rev1_path),
-                action="observe",
-                active_inner_session=inner_live_name,
-                observing_candidate_id=cid,
-                supervisor=supervisor,
-            )
-        except ToolError:
-            blocked_unapproved_obs = True
-        if not blocked_unapproved_obs:
-            raise AssertionError("Expected `submit_supervision_turn` to block observing an unapproved candidate.")
-
-        approve_res = await review_workflow_candidate(
-            candidate_id=cid,
-            approved=True,
-            summary="Clean upstream refactoring & symmetric-path coverage verified.",
-            supervisor=supervisor,
-        )
-        if (
-            approve_res["status"] != "approved"
-            or outer_wf.exploration_pool.get(cid).status != "approved"
-            or outer_wf.checkpoint.design_orders[0].status != "approved"
-        ):
-            raise AssertionError(f"Expected `Supervisor` approval of `#1`: {approve_res}")
+            raise AssertionError(f"Expected Round-1 Supervisor save & rev-1 archival: {sub_res}")
 
         inner_switch_wf = forersi.InferenceWorkflow(
             WorkflowConfig(workflow_name="inference"),
@@ -6572,9 +6544,9 @@ async def verify_directory_workflow_and_live_switching() -> None:
             cache_directory=scratch / "cache",
         )
         await inner_switch_wf.activate_workflow_directory(cand_ws)
-        obs_rev_path = supervisor.reports.start_review("supervisor", 2)
+        obs_rev_path = supervisor.reports.start_review("supervisor", 1)
         supervisor.review_path = obs_rev_path
-        write_private_text(obs_rev_path, "# Supervision Review (Deployed #1)\n")
+        write_private_text(obs_rev_path, "# Supervision Review 1 (Deployed #1)\n")
         supervisor.step_tool_calls = StepToolCalls(supervisor.supervise_tools, attempt_number=1)
         await submit_supervision_turn(
             report_path=str(obs_rev_path),
@@ -6594,18 +6566,130 @@ async def verify_directory_workflow_and_live_switching() -> None:
                 "Expected `activate_workflow_directory` + `submit_supervision_turn(observing_candidate_id=...)` "
                 "to archive prior inner workflow and mark candidate `experimenting`."
             )
+        rollback_obs_path = supervisor.reports.start_review("supervisor", 99)
+        supervisor.review_path = rollback_obs_path
+        write_private_text(rollback_obs_path, "# Supervision Rollback Check\n")
+        supervisor.step_tool_calls = StepToolCalls(supervisor.supervise_tools, attempt_number=1)
+        await submit_supervision_turn(
+            report_path=str(rollback_obs_path),
+            action="observe",
+            active_inner_session=inner_live_name,
+            observing_candidate_id="0",
+            supervisor=supervisor,
+        )
+        if outer_wf.checkpoint.observing_candidate_id is not None:
+            raise AssertionError("Expected rolling `observing_candidate_id` back to `#0` (`mature`) to clear active candidate observation.")
+        outer_wf.checkpoint.observing_candidate_id = cid
 
-        # Settle `#1` as `mature` and confirm declared `stop_conditions`.
-        supervisor.turn_initial_pending_reviews = ()
-        rev2_path = supervisor.reports.start_review("supervisor", 3)
+        checker_rounds = 0
+
+        async def fake_checker_review(
+            revision_arg: Any,
+            *,
+            decision: Any,
+            candidate: Any,
+            inner_snapshot: Any,
+        ) -> WorkflowCheckDecision:
+            nonlocal checker_rounds
+            _ = (revision_arg, decision, inner_snapshot)
+            checker_rounds += 1
+            if candidate is None or candidate.status != "pending_confirmation":
+                raise AssertionError(f"Expected candidate in `pending_confirmation` during Checker audit: {candidate}")
+            if "pool_queues" not in outer_wf.team_graph_metadata():
+                raise AssertionError("Expected `team_graph_metadata` to expose `checkers` queue during review.")
+            rsi_checker.step_tool_calls = StepToolCalls(rsi_checker.check_tools, attempt_number=1)
+            if checker_rounds == 1:
+                await submit_workflow_check(
+                    approved=False,
+                    reason="Sweep symmetric `retry_experiment` path alongside initial `exploration.j2`.",
+                    checker=rsi_checker,
+                )
+            else:
+                await submit_workflow_check(
+                    approved=True,
+                    reason="Verified symmetric `retry_experiment` coverage, compact prompt delta, and 0/6 inner crash rate.",
+                    confirmed_stop_condition="All root-cause workflow gaps verified at 0 recurrence.",
+                    checker=rsi_checker,
+                )
+            assert rsi_checker.last_decision is not None
+            return rsi_checker.last_decision
+
+        rsi_checker.review_workflow_submission = fake_checker_review  # type: ignore[method-assign]
+
+        rev2_path = supervisor.reports.start_review("supervisor", 2)
         supervisor.review_path = rev2_path
-        write_private_text(rev2_path, "# Supervision Review 2\n\nZero defect recurrence verified across C=1 and C=16.\n")
+        write_private_text(rev2_path, "# Supervision Review 2 (Promote rev-1)\n")
         supervisor.step_tool_calls = StepToolCalls(supervisor.supervise_tools, attempt_number=1)
         await submit_supervision_turn(
             report_path=str(rev2_path),
-            action="settle_candidate",
+            action="promote_candidate",
             candidate_id=cid,
-            settlement="mature",
+            analysis_summary="Initial boundary-probe upgrade tested on C=16.",
+            supervisor=supervisor,
+        )
+        assert supervisor.last_decision is not None
+        done_r1, reasons_r1 = await execute_supervision_decision(
+            outer_wf,
+            ev_rev,
+            supervisor.last_decision,
+            supervisor=supervisor,
+            checker=rsi_checker,
+        )
+        if (
+            done_r1
+            or reasons_r1 != ("checker_rework_requested",)
+            or outer_wf.exploration_pool.get(cid).status != "experimenting"
+            or not outer_wf.checkpoint.pending_feedback
+            or "retry_experiment" not in outer_wf.checkpoint.pending_feedback
+        ):
+            raise AssertionError(
+                f"Expected independent `Checker` rejection to request rework immediately: done={done_r1}, reasons={reasons_r1}"
+            )
+
+        (cand_ws / "prompts" / "explorer" / "exploration.j2").write_text(
+            '{% extends "inference/explorer/exploration.j2" %}\n'
+            "{% block extra_context_paths %}{{ super() }}FAST_BOUNDARY_PROBE_ALL_SYMMETRIC_PATHS\n{% endblock %}\n",
+            encoding="utf-8",
+        )
+        rev2_save = await save_workflow_candidate(
+            candidate_id=cid,
+            summary="Added concise <30s multi-concurrency boundary probe contract across symmetric paths.",
+            forward_deduction="Filters shape crashes in <30s across initial exploration and retry_experiment.",
+            recommended_switch_tier="hot_switch",
+            supervisor=supervisor,
+        )
+        rev1_saved_tpl = (
+            cand_item_dir / "archive" / "rev-1" / "prompts" / "explorer" / "exploration.j2"
+        ).read_text(encoding="utf-8")
+        rev2_saved_tpl = (
+            cand_item_dir / "archive" / "rev-2" / "prompts" / "explorer" / "exploration.j2"
+        ).read_text(encoding="utf-8")
+        inc_patch = (cand_item_dir / "archive" / "rev-2.from-rev-1.patch").read_text(encoding="utf-8")
+        full_patch = (cand_item_dir / "workspace.patch").read_text(encoding="utf-8")
+        if (
+            rev2_save["revision"] != 2
+            or "FAST_BOUNDARY_PROBE_V1" not in rev1_saved_tpl
+            or "FAST_BOUNDARY_PROBE_ALL_SYMMETRIC_PATHS" in rev1_saved_tpl
+            or "FAST_BOUNDARY_PROBE_ALL_SYMMETRIC_PATHS" not in rev2_saved_tpl
+            or "-{% block extra_context_paths %}{{ super() }}FAST_BOUNDARY_PROBE_V1" not in inc_patch
+            or "FAST_BOUNDARY_PROBE_ALL_SYMMETRIC_PATHS" not in full_patch
+        ):
+            raise AssertionError(
+                "Expected automatic archival to preserve prior `rev-1` code intact alongside `rev-2` & incremental patch."
+            )
+
+        # Promote `#1` (`rev-2`) to `mature` via independent `Checker` and confirm declared `stop_conditions`.
+        rev3_path = supervisor.reports.start_review("supervisor", 3)
+        supervisor.review_path = rev3_path
+        write_private_text(
+            rev3_path,
+            "# Supervision Review 3\n\nZero defect recurrence verified across C=1, C=16, and retry_experiment.\n",
+        )
+        supervisor.step_tool_calls = StepToolCalls(supervisor.supervise_tools, attempt_number=1)
+        await submit_supervision_turn(
+            report_path=str(rev3_path),
+            action="promote_candidate",
+            candidate_id=cid,
             analysis_summary="Closed boundary-probe gap across C=1, C=16, and retry_experiment with compact prompt delta.",
             experiment_summary="0/6 post-switch failures; +31% net throughput gain.",
             measurements=[
@@ -6624,14 +6708,21 @@ async def verify_directory_workflow_and_live_switching() -> None:
         )
         assert supervisor.last_decision is not None
         done_settle, _ = await execute_supervision_decision(
-            outer_wf, ev_rev, supervisor.last_decision, supervisor=supervisor
+            outer_wf,
+            ev_rev,
+            supervisor.last_decision,
+            supervisor=supervisor,
+            checker=rsi_checker,
         )
+        settled_cand = outer_wf.exploration_pool.get(cid)
         if (
             not done_settle
-            or outer_wf.exploration_pool.get(cid).status != "mature"
+            or checker_rounds != 2
+            or settled_cand.status != "mature"
+            or settled_cand.checker_name != "checker"
             or outer_wf.task.recorded_stop is None
         ):
-            raise AssertionError("Expected `settle_candidate` to promote `#1` to `mature` and confirm stop.")
+            raise AssertionError("Expected `promote_candidate` + `Checker` approval to settle `#1` as `mature` and confirm stop.")
         ev_report = write_task_report(outer_wf.exploration_pool, ev_rev.task_submission.goal)
         ev_report_txt = ev_report.read_text(encoding="utf-8")
         if "FastProbeContract" not in ev_report_txt or (
@@ -6642,11 +6733,11 @@ async def verify_directory_workflow_and_live_switching() -> None:
             )
 
         # Verify universal workflow-agnostic `WorkProgressApp` / `AgentTeamGraph`:
-        # 1) 3-role `rsi-default` (`Coordinator`, `Supervisor`, `Designer`) + deduplicated node header;
+        # 1) 3-role `rsi-default` (`Coordinator`, `Supervisor`, `Checker`) + node header showing Supervisor & Checker;
         # 2) Arbitrary 4-pool custom RSI workflow (`Coordinator`, `Diagnoser`, `Synthesizer`, `Benchmarker`)
         #    laying out 3 horizontal stage columns dynamically left-to-right with zero UI hardcoding!
         outer_wf.checkpoint.supervisor_name = "supervisor"
-        outer_wf.checkpoint.designer_name = "designer"
+        outer_wf.checkpoint.checker_name = "checker"
         outer_wf.save_checkpoint()
         outer_wf.publish_agent_states()
         write_private_text(
@@ -6675,11 +6766,11 @@ async def verify_directory_workflow_and_live_switching() -> None:
             report_names=("supervisor-review-3.md",),
         )
         snap_roles = {m.role for m in ev_snap.members}
-        if not {"Supervisor", "Designer"} <= snap_roles or (
-            snap_roles & {"Explorer", "Experimenter", "Checker"}
+        if not {"Supervisor", "Checker"} <= snap_roles or (
+            snap_roles & {"Explorer", "Experimenter", "Watchdog"}
         ):
             raise AssertionError(
-                f"Expected dedicated 3-role `rsi-default` snapshot (`Supervisor`, `Designer`) without Explorer/Experimenter/Checker: {ev_snap}"
+                f"Expected dedicated 3-role `rsi-default` snapshot (`Supervisor`, `Checker`) without Explorer/Experimenter/Watchdog: {ev_snap}"
             )
         import io
 
@@ -6757,13 +6848,13 @@ async def verify_directory_workflow_and_live_switching() -> None:
             custom_meta_text = str(ev_app.team_graph.canvas_surface.render())
             if (
                 "supervisor" not in en_team_text
-                or "designer" not in en_team_text
+                or "checker" not in en_team_text
                 or "Supervisor pool" not in en_team_text
-                or "Designer pool" not in en_team_text
+                or "Review pool" not in en_team_text
                 or "1 reviews" not in en_team_text
                 or "监督池" not in zh_team_text
-                or "设计池" not in zh_team_text
-                or "Designer designer" not in prop_text
+                or "审查池" not in zh_team_text
+                or "Checker checker" not in prop_text
                 or prop_text.count("Supervisor supervisor") != 1
                 or "Task sessions" not in prop_text
                 or inner_live_name not in prop_text
@@ -6777,25 +6868,24 @@ async def verify_directory_workflow_and_live_switching() -> None:
                 or "►" not in custom_meta_text
             ):
                 raise AssertionError(
-                    "Expected universal workflow-agnostic `AgentTeamGraph` and deduplicated node header:\n"
+                    "Expected universal workflow-agnostic `AgentTeamGraph` and Supervisor+Checker node header:\n"
                     f"EN:\n{en_team_text}\nZH:\n{zh_team_text}\nPROP:\n{prop_text}\nCUSTOM:\n{custom_meta_text}"
                 )
 
         # Verify standby role config resolution (`saved_standby_role_configs` + `infer_member_role_name`),
         # built-in `rsi-default` Knowledge Base Digest inclusion in `frontier_brief.md`, `Pause`/`Resume`
-        # checkpoint recovery (persistent warm `Designer` conversation, non-inflated `rework_rounds` on an
-        # interrupted pre-review `in_progress` order, and `active_workflow.json` self-overlay reload),
-        # and offline paused termination (`finalize_paused_session_stop`) archiving + reclaiming drafts.
+        # checkpoint recovery (restoring an interrupted `pending_confirmation` candidate and `active_workflow.json`
+        # self-overlay reload), and offline paused termination (`finalize_paused_session_stop`).
         from forersi.agent_runtimes.saved_transcript import infer_member_role_name
 
         standby_cfgs = outer_wf.saved_standby_role_configs()
         if (
             standby_cfgs.get("Supervisor") is None
             or standby_cfgs["Supervisor"].model != "claude-opus-4-6"
-            or standby_cfgs.get("Designer") is None
-            or standby_cfgs["Designer"].model != "gpt-5.4"
+            or standby_cfgs.get("Checker") is None
+            or standby_cfgs["Checker"].model != "gpt-5.4"
             or infer_member_role_name("supervisors", "supervisor") != "Supervisor"
-            or infer_member_role_name("designers", "designer-1") != "Designer"
+            or infer_member_role_name("checkers", "checker-1") != "Checker"
             or infer_member_role_name("synthesizers", "worker-2", {"synthesizer": "Synthesizer"})
             != "Synthesizer"
         ):
@@ -6815,12 +6905,12 @@ async def verify_directory_workflow_and_live_switching() -> None:
         outer_wf.task.clear_stop()
         draft_item = ExplorationItem(
             name="DraftFollowup",
-            description="Unfinished follow-up draft.",
+            description="Unfinished follow-up draft interrupted during Checker audit.",
             parent_exploration_ids=[cid],
-            status="exploring",
-            workgroup_name="designers",
-            explorer_name="designer",
-            explorer_model="gpt-5.4",
+            status="pending_confirmation",
+            workgroup_name="supervisors",
+            explorer_name="supervisor",
+            explorer_model="claude-opus-4-6",
             workflow_source="rsi-default",
         )
         cid2 = outer_wf.exploration_pool.add(
@@ -6836,9 +6926,6 @@ async def verify_directory_workflow_and_live_switching() -> None:
             '"""Unfinished draft archived on pause-stop."""\n', encoding="utf-8"
         )
 
-        # Simulate an interrupted `in_progress` order before `Supervisor` review (`review_summary=None`),
-        # plus an active self-refinement overlay in `runtime/active_workflow.json`, and verify `resume`
-        # restores `"pending"` status (no false rework!) and context-window-scaled continuous reset tokens.
         self_overlay_dir = scratch / "self-rsi-overlay"
         self_overlay_dir.mkdir(parents=True, exist_ok=True)
         (self_overlay_dir / "workflow.py").write_text(
@@ -6869,22 +6956,7 @@ async def verify_directory_workflow_and_live_switching() -> None:
             )
             + "\n",
         )
-        interrupted_order_res = await dispatch_design_order(
-            title="Interrupted pre-review order",
-            primary_evidence="Paused mid-turn while authoring candidate directory.",
-            upstream_root_cause="Verify interrupted order recovery on resume.",
-            symmetric_paths=["pause alongside resume"],
-            acceptance_criteria="Recovers as pending without inflating rework_rounds.",
-            parent_exploration_ids=[cid],
-            supervisor=supervisor,
-        )
-        d2_id = str(interrupted_order_res["order_id"])
-        outer_wf.update_design_order(
-            d2_id,
-            status="in_progress",
-            assigned_designer="designer",
-            candidate_id=cid2,
-        )
+        outer_wf.checkpoint.observing_candidate_id = cid2
         outer_wf.save_checkpoint()
 
         resumed_outer = forersi.DefaultRsiWorkflow(
@@ -6893,21 +6965,17 @@ async def verify_directory_workflow_and_live_switching() -> None:
             cache_directory=scratch / "cache",
         )
         resumed_outer.restore_saved_checkpoint()
-        recovered_d2 = next(
-            o for o in resumed_outer.checkpoint.design_orders if o.order_id == d2_id
-        )
         rendered_sup_overlay = resumed_outer.render_role_prompt(
             "supervisor/system.j2", {"role_name": "Supervisor"}
         )
         if (
-            recovered_d2.status != "pending"
-            or recovered_d2.candidate_id != cid2
+            resumed_outer.exploration_pool.get(cid2).status != "experimenting"
             or resumed_outer.active_overlay_dir != self_overlay_dir.resolve()
             or "SELF_OVERLAY_ACTIVE" not in rendered_sup_overlay
         ):
             raise AssertionError(
-                f"Expected resume checkpoint recovery to preserve pending status, candidate #{cid2}, "
-                f"and self-overlay: {recovered_d2}"
+                f"Expected resume checkpoint recovery to restore interrupted pending_confirmation #{cid2} "
+                f"and reload self-overlay: {resumed_outer.exploration_pool.get(cid2)}"
             )
 
         forersi.DefaultRsiWorkflow.finalize_paused_session_stop(

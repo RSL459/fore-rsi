@@ -22,11 +22,11 @@ Match inner-session deployment commands in Bash to the structural depth of the w
 
 1. Check `compatible_switch_tiers` from `preflight_workflow_directory` and select the lightest tier that cleanly exercises the upgraded mechanism.
 2. After cutover, monitor the first post-switch inner wave (`early_first_wave_activity`, `active_workflow.json`, and `workflow_cohorts`) to confirm the overlay or reloaded class stayed active without `rolled_back` faults and verify full-condition non-regression against both immediate parent and historical best.
-3. Sweep symmetric paths explicitly across `run`/`resume`/`standby`, warm/cold service, multi-condition regimes, and sibling roles, and compact durable lessons by topic into `knowledge_base/` (merging or retiring superseded entries rather than append-only logging) before calling `submit_supervision_turn(action='settle_candidate', settlement='mature', ...)`.
+3. Sweep symmetric paths explicitly across `run`/`resume`/`standby`, warm/cold service, multi-condition regimes, and sibling roles, and compact durable lessons by topic into `knowledge_base/` (merging or retiring superseded entries rather than append-only logging) before calling `submit_supervision_turn(action='promote_candidate', ...)` for independent `Checker` verification.
 
 ## Boundaries and Exceptions
 
-When evolving a workflow purely from attached `--reference` postmortems or cold-start authoring without authorized live cluster execution, approve the candidate via `review_workflow_candidate` paired with thorough `preflight_workflow_directory` verification and trace-driven flow walkthroughs, clearly documenting in `record.md` which behaviors were verified deterministically offline versus live before settling.
+When evolving a workflow purely from attached `--reference` postmortems or cold-start authoring without authorized live cluster execution, verify the candidate via `preflight_workflow_directory` and trace-driven flow walkthroughs, clearly documenting in `record.md` which behaviors were verified deterministically offline versus live before submitting `promote_candidate` to `Checker`.
 
 ## Examples and References
 

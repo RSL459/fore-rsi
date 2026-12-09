@@ -345,14 +345,14 @@ def bind_directory_workflow_assets(
     package_dir: Path,
 ) -> None:
     """Attach `<package_dir>/prompts` and `<package_dir>/knowledge_base` onto `workflow_cls`."""
-    workflow_cls.workflow_package_dir = package_dir  # type: ignore[attr-defined]
+    workflow_cls.workflow_package_dir = package_dir
     prompts_dir = (package_dir / "prompts").resolve()
     if prompts_dir.is_dir():
         inherited_prompts = tuple(
             Path(p).resolve() for p in getattr(workflow_cls, "prompts_dirs", ())
         )
         if prompts_dir not in inherited_prompts:
-            workflow_cls.prompts_dirs = (prompts_dir, *inherited_prompts)  # type: ignore[attr-defined]
+            workflow_cls.prompts_dirs = (prompts_dir, *inherited_prompts)
 
     kb_dir = (package_dir / KNOWLEDGE_BASE_DIR_NAME).resolve()
     if kb_dir.is_dir():
@@ -360,7 +360,7 @@ def bind_directory_workflow_assets(
             Path(p).resolve() for p in getattr(workflow_cls, "knowledge_base_dirs", ())
         )
         if kb_dir not in inherited_kb:
-            workflow_cls.knowledge_base_dirs = (kb_dir, *inherited_kb)  # type: ignore[attr-defined]
+            workflow_cls.knowledge_base_dirs = (kb_dir, *inherited_kb)
 
 
 def resolve_workflow_source_file(candidate: Path, *, original_spec: str) -> Path:

@@ -16,7 +16,7 @@ SPDX-FileCopyrightText: Copyright contributors to the ForeRSI project
 - 包根只放顶层入口：`src/forersi/` 根下仅保留真正的应用入口、进程配置和按需导出的公开 SDK（`main.py`、`__main__.py`、`config.py`、`logging.py`、`__init__.py`），不要把具体子系统的实现文件散落在包根。
 - 同领域模块归入子包：职责相近或共享同一生命周期的模块归入对应子包（`cli/`、`sessions/`、`workflow_runtimes/`、`task_workflows/`、`rsi_workflows/`、`agent_runtimes/`、`reporting/`、`ui/tui/`）。第一层任务工作流（`task_workflows/default/`、`task_workflows/inference/`）与第二层 RSI 工作流（`rsi_workflows/default/`）保持对称的命名与目录结构；多角色工作流统一按 `workflow.py`、`agents/<role>/{agent.py,tools.py}`、`subflows/`、`prompts/` 与 `knowledge_base/` 分层组织，不要把角色和工具文件平铺在工作流根目录。
 - 明确职责边界，精简 MCP 工具：`workflow_runtimes/` 保持与具体业务工作流无关，`agent_runtimes/` 只做各原生 CLI 的薄适配层，`ui/tui/` 只读读取会话存储而不改写工作流状态。MCP 工具只保留推进工作流状态、跨工作组唤醒与原子写入共享存储所需的接口；Agent 已自带完整的 Bash、Python 与文件工具，不要把启动子会话、复制目录、写控制文件或运行本地检查脚本再包一层 MCP 工具。不要在 `terminal/vendor/` 第三方源码中写入 ForeRSI 业务逻辑。
-- 动笔前先做过程设计，三层保持一致的代码标准：无论修改 ForeRSI 核心底座、在 `rsi_workflows/` 中编写候选工作流，还是在 `task_workflows/` 中修改目标项目，动笔前都要先理清完整执行流程、状态转换、单一负责方与最小接口。每把锁、子进程、工作组和磁盘产物的创建、发布与清理由同一模块负责；迭代时直接合并重叠逻辑并删掉不再使用的旧代码、旧字段和旧规则，不靠叠开关、套薄包装或追加提示词补丁凑结果。
+- 动笔前先做过程设计，读透全模块与冷分支：无论修改 ForeRSI 核心底座、在 `rsi_workflows/` 中编写候选工作流，还是在 `task_workflows/` 中修改目标项目，动笔前都要先理清完整执行流程、状态转换、单一负责方与最小接口。阅读和审查代码时，必须打开完整归属文件、核对类与 Pydantic/dataclass 的全部字段定义及跨状态切换时的语义变化（如 `--reference` 提拔子节点为 `#0`、多阶段推进与在线热切换），在全仓范围（含源码、模板、任务文件与文档）检索上下游调用方，并逐条推演延迟阈值分支（如 `settled >= 2`）、`except`/`finally` 回滚路径与字典键值迭代类型，结合静态类型和属性检查（`ty check`、`preflight_workflow_directory`）排净冷路径隐患，绝不只看局部 `git diff` 或单节点顺风路径。每把锁、子进程、工作组和磁盘产物的创建、发布与清理由同一模块负责；迭代时直接合并重叠逻辑并删掉不再使用的旧代码、旧字段和旧规则，不靠叠开关、套薄包装或堆静态拦截补丁凑结果。
 
 ## 核心逻辑前置
 

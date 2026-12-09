@@ -162,6 +162,9 @@ class BaseWorkflow(ABC):
 
     workflow_name: ClassVar[str]
     agent_roles: ClassVar[Mapping[str, type[BaseAgent]]] = {}
+    workflow_package_dir: ClassVar[Path | None] = None
+    prompts_dirs: ClassVar[tuple[Path, ...]] = ()
+    knowledge_base_dirs: ClassVar[tuple[Path, ...]] = ()
     # Opening a saved session runs `run_workflow` in standby only when the workflow keeps its
     # team idle until `self.standby` clears; other workflows open the read-only viewer instead.
     supports_standby: ClassVar[bool] = False
@@ -215,7 +218,9 @@ class BaseWorkflow(ABC):
         self.pending_usage_handle: asyncio.TimerHandle | None = None
         self.last_usage_written_at: float = 0.0
         self.last_published_states_entry: tuple[tuple[int, int] | None, str] | None = None
-        self.standby_viewer_runtimes: list[object] = []
+        from forersi.agent_runtimes.base_runtime import AgentRuntime
+
+        self.standby_viewer_runtimes: list[AgentRuntime] = []
         self.standby_started_at: float = time.monotonic()
         self.standby_last_client_check: float = 0.0
         self.standby_saw_terminal_server: bool = False

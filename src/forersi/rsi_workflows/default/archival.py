@@ -3,8 +3,8 @@
 
 """Deterministic workflow-directory archival, unified diffing, and starter materialization.
 
-Whenever `Designer` submits or modifies a candidate workflow directory (`workspaces/<id>-<name>/`),
-or before any candidate directory is retired and reclaimed, `archive_workflow_revision` snapshots
+Whenever `Supervisor` saves or modifies a candidate workflow directory (`workspaces/<id>-<name>/`),
+or before any candidate directory is settled and reclaimed, `archive_workflow_revision` snapshots
 the full prior/current workflow tree under `explorations/<id>-<name>/archive/rev-<k>/` alongside
 exact unified diffs against both its parent workflow (`workspace.patch`, `rev-<k>.patch`) and the
 immediately preceding revision (`rev-<k>.from-rev-<k-1>.patch`). Live session hot-switches and

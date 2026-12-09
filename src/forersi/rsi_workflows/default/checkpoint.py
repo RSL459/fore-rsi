@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the ForeRSI project
 
-"""Durable `DesignOrder` queue and `RsiCheckpoint` persistence for `DefaultRsiWorkflow`."""
+"""Durable `RsiCheckpoint` persistence for `DefaultRsiWorkflow` (`Coordinator`, `Supervisor`, `Checker`)."""
 
 from __future__ import annotations
 
@@ -16,12 +16,10 @@ from forersi.utils.paths import write_private_text
 from forersi.workflow_runtimes.workgroup import InboxNoticeCheckpoint
 
 __all__ = [
+    "CHECKERS_WORKGROUP_NAME",
     "CHECKPOINT_FILENAME",
-    "DESIGNERS_WORKGROUP_NAME",
     "SUPERVISORS_WORKGROUP_NAME",
     "WORKFLOW_PROFILE_FILENAME",
-    "DesignOrder",
-    "DesignOrderStatus",
     "RsiCheckpoint",
     "RsiSwitchMode",
     "load_rsi_checkpoint",
@@ -30,7 +28,7 @@ __all__ = [
 ]
 
 SUPERVISORS_WORKGROUP_NAME = "supervisors"
-DESIGNERS_WORKGROUP_NAME = "designers"
+CHECKERS_WORKGROUP_NAME = "checkers"
 WORKFLOW_PROFILE_FILENAME = "workflow_profile.md"
 CHECKPOINT_FILENAME = "checkpoint.json"
 
@@ -40,35 +38,6 @@ type RsiSwitchMode = Literal[
     "new_session",
     "offline_only",
 ]
-type DesignOrderStatus = Literal[
-    "pending",
-    "in_progress",
-    "awaiting_review",
-    "rework_requested",
-    "approved",
-    "cancelled",
-]
-
-
-class DesignOrder(BaseModel):
-    """Structured workflow design or refinement order dispatched by `Supervisor` to `Designer`."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    order_id: str
-    title: str
-    parent_exploration_ids: list[str] = Field(default_factory=list)
-    primary_evidence: str
-    upstream_root_cause: str
-    symmetric_paths: list[str] = Field(default_factory=list)
-    acceptance_criteria: str
-    recommended_switch_tier: RsiSwitchMode = "hot_switch"
-    status: DesignOrderStatus = "pending"
-    assigned_designer: str | None = None
-    candidate_id: str | None = None
-    rework_rounds: int = 0
-    designer_summary: str | None = None
-    review_summary: str | None = None
 
 
 class RsiCheckpoint(BaseModel):
@@ -79,10 +48,9 @@ class RsiCheckpoint(BaseModel):
     agent_name_counters: dict[str, int] = Field(default_factory=dict)
     coordinator_name: str | None = None
     supervisor_name: str | None = None
-    designer_name: str | None = None
+    checker_name: str | None = None
     supervisor_review_number: int = 0
-    order_sequence: int = 0
-    design_orders: list[DesignOrder] = Field(default_factory=list)
+    cold_start_baseline: bool = False
     active_inner_session: str | None = None
     managed_inner_sessions: list[str] = Field(default_factory=list)
     candidate_inner_sessions: dict[str, list[str]] = Field(default_factory=dict)

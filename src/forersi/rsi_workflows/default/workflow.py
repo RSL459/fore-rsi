@@ -4,18 +4,18 @@
 """Built-in Layer-2 `rsi-default` RSI workflow for creating, supervising, and evolving workflows.
 
 `DefaultRsiWorkflow` (`--workflow rsi-default`) runs on the shared Layer-3 runtime (`BaseWorkflow`,
-`Task`, `ExplorationPool`, `WatchdogReports`, `KnowledgeBase`, `SharedDocs`) with a dedicated 3-role
-RSI workflow team (`Coordinator`, `Designer`, `Supervisor`)—eliminating Task-Layer `Explorer`,
-`Experimenter`, and separate `Checker` roles:
-- `Designer` exclusively authors and refactors candidate workflow directories
-  (`workspaces/<id>-<name>/`), supporting both cold-start `v1` creation (`#0`) when no initial
-  workflow exists and iterative upstream revisions (`#1..#N`), with automatic prior-code archival
-  (`explorations/<id>-<name>/archive/rev-<k>/` + unified `workspace.patch`) on every submission.
-- `Supervisor` (preferentially a distinct flagship model family, never directly editing candidate
-  workflow code) owns continuous Wave-1 inner-session supervision from primary `transcript.jsonl`
-  trajectories, direct shell inner-session lifecycle operations (`forersi` CLI and
-  `runtime/.workflow-switch`), pre-cut-in architectural review (`review_workflow_candidate`), and
-  post-run empirical `mature` settlement.
+`Task`, `ExplorationPool`, `WatchdogReports`, `KnowledgeBase`, `SharedDocs`) with a cohesive 3-role
+flagship team (`Coordinator`, `Supervisor`, `Checker`):
+- `Supervisor` maintains one persistent warm architect conversation to diagnose primary inner
+  `transcript.jsonl` trajectories and raw artifacts, author and refactor candidate workflow
+  directories (`workspaces/<id>-<name>/`) with automatic `<3s` preflight and prior-code archival
+  (`explorations/<id>-<name>/archive/rev-<k>/` + unified `workspace.patch`), and operate detached
+  inner sessions directly via Bash (`forersi` CLI and `runtime/.workflow-switch`) while sleeping at
+  zero LLM cost on `InnerSessionMonitor`.
+- `Checker` (preferentially a distinct flagship model family, waking lazily in a fresh reset
+  conversation) independently audits complete candidate files, untouched callers/consumers,
+  symmetric paths, and raw inner `ExplorationPool` + `artifacts/` evidence before any `mature`
+  promotion (`promote_candidate`) or session completion (`finish`) lands.
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ import traceback
 from collections.abc import Coroutine, Mapping
 from contextlib import suppress
 from pathlib import Path
-from typing import Any, ClassVar, Literal
+from typing import Any, ClassVar, Literal, cast
 
 from loguru import logger
 
@@ -72,15 +72,13 @@ from forersi.workflow_runtimes.workflow_runner import WorkflowRunner
 from forersi.workflow_runtimes.workspace_provisioning import reclaim_retired_workspaces
 
 from . import KNOWLEDGE_BASE_DIR, PROMPTS_DIR
-from .agents import CoordinatorAgent, DesignerAgent, SupervisorAgent
+from .agents import CheckerAgent, CoordinatorAgent, SupervisorAgent
 from .archival import archive_candidate_snapshot, archive_workflow_revision
 from .checkpoint import (
+    CHECKERS_WORKGROUP_NAME,
     CHECKPOINT_FILENAME,
-    DESIGNERS_WORKGROUP_NAME,
     SUPERVISORS_WORKGROUP_NAME,
     WORKFLOW_PROFILE_FILENAME,
-    DesignOrder,
-    DesignOrderStatus,
     RsiCheckpoint,
     RsiSwitchMode,
     load_rsi_checkpoint,
@@ -88,16 +86,14 @@ from .checkpoint import (
     save_rsi_checkpoint,
 )
 from .inner_session import InnerSessionMonitor, resolve_inner_session_target
-from .subflows import run_designer_subflow, run_supervision_subflow
+from .subflows import run_supervision_subflow
 
 __all__ = [
+    "CHECKERS_WORKGROUP_NAME",
     "CHECKPOINT_FILENAME",
-    "DESIGNERS_WORKGROUP_NAME",
     "SUPERVISORS_WORKGROUP_NAME",
     "WORKFLOW_PROFILE_FILENAME",
     "DefaultRsiWorkflow",
-    "DesignOrder",
-    "DesignOrderStatus",
     "RsiCheckpoint",
     "RsiSwitchMode",
     "load_rsi_checkpoint",
@@ -107,28 +103,29 @@ __all__ = [
 
 
 class DefaultRsiWorkflow(BaseWorkflow):
-    """Orchestrate concurrent Layer-1 supervision/review (`Supervisor`) and workflow authoring (`Designer`).
+    """Orchestrate unified Layer-2 workflow authoring/supervision (`Supervisor`) and independent verification (`Checker`).
 
-    End-to-end concurrent 3-role RSI workflow flow:
-        Coordinator (`global`)     --> `submit_task` (`Designer` + `Supervisor`)
-            +-- [Subflow A: Supervision, Inner Lifecycle, & Review (`Supervisor`)]
-            |     turn 1 (bootstrap):
-            |       - existing workflow: `register_baseline_workflow` (`#0` + `shared/workflow_profile.md`)
-            |         + attach/start inner session via Bash (`forersi run --detach ...`)
-            |       - no initial workflow (cold start): `dispatch_design_order(parent_exploration_ids=[])`
-            |         so `Designer` builds `#0` (`v1`) first
-            |     reactive loop (never blocked by `Designer` coding turns):
-            |       - inspect Wave-1 transcripts, complete modules/callers, & hardware telemetry
-            |       - pre-cut-in review (`review_workflow_candidate`: approve or request rework) <--+
-            |       - operate inner session lifecycle via Bash (`forersi`, `.workflow-switch`)      |
-            |       - `dispatch_design_order` (`D1..Dn`) ----------------------------------------+  |
-            |       - `settle_candidate` (`mature` / `retired`) & `finish` -> COMPLETED          |  |
-            +-- [Subflow B: Workflow Design & Prior-Code Archival (`Designer`)] <----------------+--+
-                  persistent warm architect conversation across `D1..Dn` & rework rounds
-                  --> inspect primary inner `transcript.jsonl`s, code/callers, & existing ForeRSI hooks
-                  --> caller/consumer Impact analysis & symmetric-path sweep
-                  --> author/refactor `workspaces/<id>-<name>/` + `<5s` preflight & historical replay
-                  --> `submit_workflow_candidate` (archives `archive/rev-<k>/` + `workspace.patch`)
+    End-to-end 3-role RSI workflow flow:
+        Coordinator (`global`)     --> `submit_task` (`Supervisor` + `Checker`)
+            --> [Unified Supervision & Workflow Authoring Loop (`Supervisor`)]
+                  turn 1 (bootstrap):
+                    - existing workflow: `register_baseline_workflow` (`#0` + `shared/workflow_profile.md`)
+                      + attach/start inner session via Bash (`forersi run --detach ...`)
+                    - no initial workflow (cold start): author `workspaces/staged/` +
+                      `save_workflow_candidate(parent_exploration_ids=[])` (`#0` + `shared/workflow_profile.md`)
+                  reactive loop (0 idle tokens via `InnerSessionMonitor`):
+                    - inspect primary inner `transcript.jsonl`, full modules/callers, & raw `artifacts/`
+                    - author/refactor `workspaces/<id>-<name>/` + `save_workflow_candidate`
+                      (`<3s` preflight + `archive/rev-<k>/` + `workspace.patch`)
+                    - operate inner session via Bash (`forersi`, `runtime/.workflow-switch`, clean `--reference` relaunch)
+                    - `retire_candidate` (archives & reclaims falsified drafts directly)
+                    - `promote_candidate` / `finish` ----------------------------------+
+                                                                                       v
+            <-- [Lazy Independent Audit (`Checker`, fresh context, cross-family)] <----+
+                  - audit full candidate files, callers, symmetric paths, & inner `ExplorationPool` / `artifacts/`
+                  - `submit_workflow_check`:
+                      +-- `approved=True`  --> settle `mature` / confirm stop (`COMPLETED`)
+                      +-- `approved=False` --> wake `Supervisor` immediately (`0s`) with rework findings
     """
 
     workflow_name = "rsi-default"
@@ -136,10 +133,10 @@ class DefaultRsiWorkflow(BaseWorkflow):
     WORKSPACES_DIR_NAME: ClassVar[str] = "workspaces"
     prompts_dirs: ClassVar[tuple[Path, ...]] = (PROMPTS_DIR,)
     knowledge_base_dirs: ClassVar[tuple[Path, ...]] = (KNOWLEDGE_BASE_DIR,)
-    agent_roles: ClassVar[dict[str, type[BaseAgent]]] = {
+    agent_roles: ClassVar[Mapping[str, type[BaseAgent]]] = {
         CoordinatorAgent.role_name: CoordinatorAgent,
-        DesignerAgent.role_name: DesignerAgent,
         SupervisorAgent.role_name: SupervisorAgent,
+        CheckerAgent.role_name: CheckerAgent,
     }
 
     def __init__(
@@ -175,7 +172,6 @@ class DefaultRsiWorkflow(BaseWorkflow):
         self.was_activated = False
         self.stop_requested = asyncio.Event()
         self.operator_interrupt = asyncio.Event()
-        self.designer_wake = asyncio.Event()
         self.operator_pause_reason: str | None = None
         self.can_clear_task_stop = False
         self.resume_guidance_sent = False
@@ -239,20 +235,11 @@ class DefaultRsiWorkflow(BaseWorkflow):
                     branch_stop_reason=stop.reason,
                 )
         ckpt = load_rsi_checkpoint(session_directory)
-        cancelled_orders = [
-            (
-                order.model_copy(update={"status": "cancelled"})
-                if order.status in ("pending", "in_progress", "awaiting_review", "rework_requested")
-                else order
-            )
-            for order in ckpt.design_orders
-        ]
         save_rsi_checkpoint(
             session_directory,
             ckpt.model_copy(
                 update={
                     "observing_candidate_id": None,
-                    "design_orders": cancelled_orders,
                     "pending_feedback": None,
                     "pending_wake_reasons": [],
                     "pending_agent_inboxes": {},
@@ -315,7 +302,7 @@ class DefaultRsiWorkflow(BaseWorkflow):
         self,
         roles: Mapping[str, list[AgentAllocation]],
     ) -> dict[str, list[AgentAllocation]]:
-        """Normalize meta-role allocations so both `Designer` and `Supervisor` have active quota."""
+        """Normalize Layer-2 allocations so both `Supervisor` and `Checker` have active quota."""
         normalized = {
             name: list(allocs)
             for name, allocs in roles.items()
@@ -324,13 +311,13 @@ class DefaultRsiWorkflow(BaseWorkflow):
         sup_allocs = [
             item for item in normalized.get(SupervisorAgent.role_name, ()) if item.quota != 0
         ]
-        des_allocs = [
-            item for item in normalized.get(DesignerAgent.role_name, ()) if item.quota != 0
+        chk_allocs = [
+            item for item in normalized.get(CheckerAgent.role_name, ()) if item.quota != 0
         ]
-        if not des_allocs and sup_allocs:
-            normalized[DesignerAgent.role_name] = [sup_allocs[0].model_copy(update={"quota": 1})]
-        elif not sup_allocs and des_allocs:
-            normalized[SupervisorAgent.role_name] = [des_allocs[0].model_copy(update={"quota": 1})]
+        if not chk_allocs and sup_allocs:
+            normalized[CheckerAgent.role_name] = [sup_allocs[0].model_copy(update={"quota": 1})]
+        elif not sup_allocs and chk_allocs:
+            normalized[SupervisorAgent.role_name] = [chk_allocs[0].model_copy(update={"quota": 1})]
         return normalized
 
     def extra_prompt_context(self) -> dict[str, Any]:
@@ -343,7 +330,7 @@ class DefaultRsiWorkflow(BaseWorkflow):
         *,
         continuous: bool = False,
     ) -> int | None:
-        """Scale continuous `Supervisor` and `Designer` rotation thresholds to `context_window_tokens`."""
+        """Scale continuous `Supervisor` rotation thresholds to `context_window_tokens`."""
         base = super().role_conversation_reset_tokens(role_name, continuous=continuous)
         if base is not None or not continuous:
             return base
@@ -358,23 +345,24 @@ class DefaultRsiWorkflow(BaseWorkflow):
 
     def team_graph_metadata(self) -> dict[str, object]:
         """Expose generic `pool_queues` and `active_links` for `Work progress -> Agent team`."""
-        queued = [
-            order.order_id
-            for order in self.checkpoint.design_orders
-            if order.status in ("pending", "rework_requested")
+        pending_ids = [
+            f"#{item.exploration_id}"
+            for item in self.exploration_pool.list()
+            if item.exploration_id is not None and item.status == "pending_confirmation"
         ]
-        has_live_handoff = any(
-            order.status in ("in_progress", "awaiting_review", "rework_requested")
-            for order in self.checkpoint.design_orders
+        chk_group = self.workgroups.workgroups_by_name.get(CHECKERS_WORKGROUP_NAME)
+        checker_running = bool(
+            chk_group is not None
+            and any(m.state == AgentState.RUNNING for m in chk_group.agents.values())
         )
         meta: dict[str, object] = {}
-        if queued:
-            meta["pool_queues"] = {DESIGNERS_WORKGROUP_NAME: queued}
-        if has_live_handoff:
+        if pending_ids:
+            meta["pool_queues"] = {CHECKERS_WORKGROUP_NAME: pending_ids}
+        if pending_ids or checker_running:
             meta["active_links"] = [
                 {
                     "from_workgroup": SUPERVISORS_WORKGROUP_NAME,
-                    "to_workgroup": DESIGNERS_WORKGROUP_NAME,
+                    "to_workgroup": CHECKERS_WORKGROUP_NAME,
                 }
             ]
         return meta
@@ -506,35 +494,6 @@ class DefaultRsiWorkflow(BaseWorkflow):
                 if (cid := self.match_candidate_id_for_workflow_path(wf_path)) is not None:
                     self.record_candidate_inner_session(cid, snap.session_name)
 
-    def bind_order_candidate(self, order_id: str, candidate_id: str) -> None:
-        """Record `candidate_id` on `order_id` inside `checkpoint.design_orders`."""
-        for idx, order in enumerate(self.checkpoint.design_orders):
-            if order.order_id == order_id:
-                self.checkpoint.design_orders[idx] = order.model_copy(
-                    update={"candidate_id": candidate_id}
-                )
-                return
-
-    def find_order_for_candidate(self, candidate_id: str) -> DesignOrder | None:
-        """Return the latest `DesignOrder` bound to `candidate_id`, or `None` if absent."""
-        for order in reversed(self.checkpoint.design_orders):
-            if order.candidate_id == candidate_id:
-                return order
-        return None
-
-    def has_active_design_orders(self) -> bool:
-        """Return `True` when `Designer` has `pending`, `in_progress`, or `rework_requested` work."""
-        return any(
-            order.status in ("pending", "in_progress", "rework_requested")
-            for order in self.checkpoint.design_orders
-        )
-
-    def has_pending_candidate_reviews(self) -> bool:
-        """Return `True` when any candidate is awaiting `Supervisor` pre-cut-in review."""
-        return any(
-            item.status == "pending_confirmation" for item in self.exploration_pool.list()
-        )
-
     # ------------------------------------------------------------------
     # Top-level lifecycle, standby/resume activation, and report publishing
     # ------------------------------------------------------------------
@@ -584,7 +543,7 @@ class DefaultRsiWorkflow(BaseWorkflow):
                         )
 
     async def run_workflow(self, workspace_id: str) -> Literal[WorkflowState.STOPPED] | None:
-        """Coordinate startup intake, standby/resume recovery, and concurrent Supervisor + Designer loops."""
+        """Coordinate startup intake, standby/resume recovery, and the unified Supervisor + Checker loop."""
         if self.resume or self.standby:
             self.restore_saved_checkpoint()
 
@@ -660,7 +619,7 @@ class DefaultRsiWorkflow(BaseWorkflow):
         await self.wait_until_active()
         if self.shutting_down or self.stop_requested.is_set():
             if not self.was_activated and self.prior_state is not None:
-                return self.prior_state  # type: ignore[return-value]
+                return cast("Literal[WorkflowState.STOPPED] | None", self.prior_state)
             return WorkflowState.STOPPED
 
         revision = self.task.current_task
@@ -668,36 +627,29 @@ class DefaultRsiWorkflow(BaseWorkflow):
             revision = await self.task.wait_for_revision()
         if revision is None or self.shutting_down or self.stop_requested.is_set():
             if not self.was_activated and self.prior_state is not None:
-                return self.prior_state  # type: ignore[return-value]
+                return cast("Literal[WorkflowState.STOPPED] | None", self.prior_state)
             return WorkflowState.STOPPED
 
         self.was_activated = True
         self.can_clear_task_stop = False
         self.task.start_clock()
-        if any(
-            order.status in ("pending", "rework_requested")
-            for order in self.checkpoint.design_orders
-        ):
-            self.designer_wake.set()
         self.save_checkpoint()
         self.request_report_refresh()
 
         sup_task = asyncio.create_task(run_supervision_subflow(self, workspace_id))
-        des_task = asyncio.create_task(run_designer_subflow(self, workspace_id))
         stop_task = asyncio.create_task(self.wait_for_terminal_stop())
         done, pending = await asyncio.wait(
-            {sup_task, des_task, stop_task},
+            {sup_task, stop_task},
             return_when=asyncio.FIRST_COMPLETED,
         )
         for task in pending:
             task.cancel()
         await asyncio.gather(*pending, return_exceptions=True)
 
-        for finished_task in (sup_task, des_task):
-            if finished_task in done and not finished_task.cancelled():
-                exc = finished_task.exception()
-                if exc is not None:
-                    raise exc
+        if sup_task in done and not sup_task.cancelled():
+            exc = sup_task.exception()
+            if exc is not None:
+                raise exc
 
         if self.task.recorded_stop is not None or self.operator_pause_reason is not None:
             self.report_outcome = (
@@ -721,7 +673,6 @@ class DefaultRsiWorkflow(BaseWorkflow):
         self.stop_requested.set()
         self.active_event.set()
         self.operator_interrupt.set()
-        self.designer_wake.set()
         self.report_requested.set()
 
     def on_usage_updated(self, summary: SessionUsageSummary) -> None:
@@ -732,36 +683,12 @@ class DefaultRsiWorkflow(BaseWorkflow):
                 cost_usd=summary.total.cost_usd,
             )
 
-    def update_design_order(self, order_id: str, **updates: Any) -> DesignOrder:
-        """Apply field `updates` to `order_id` in `checkpoint.design_orders` and persist."""
-        for idx, item in enumerate(self.checkpoint.design_orders):
-            if item.order_id == order_id:
-                updated = item.model_copy(update=updates)
-                self.checkpoint.design_orders[idx] = updated
-                self.save_checkpoint()
-                self.request_report_refresh()
-                return updated
-        raise KeyError(f"Unknown DesignOrder {order_id!r}")
-
-    def notify_designer_wake(self) -> None:
-        """Wake `run_designer_subflow` immediately when a `DesignOrder` is queued or sent for rework."""
-        self.designer_wake.set()
-
-    def notify_supervisor_from_designer(self, *, reason: str, notice: str) -> None:
-        """Queue a structured wake reason and notice for `Supervisor` and wake its monitor."""
-        if reason not in self.checkpoint.pending_wake_reasons:
-            self.checkpoint.pending_wake_reasons.append(reason)
-        prev = self.checkpoint.pending_feedback
-        self.checkpoint.pending_feedback = f"{prev}\n\n{notice}" if prev else notice
-        self.save_checkpoint()
-        self.operator_interrupt.set()
-
     # ------------------------------------------------------------------
     # Team member provisioning (cross-vendor family preference) and quota failover
     # ------------------------------------------------------------------
 
     def preferred_peer_family(self, peer_group_name: str, peer_cls: type[BaseAgent]) -> str | None:
-        """Return the model family of an active peer role so `Supervisor` and `Designer` diversify."""
+        """Return the model family of an active peer role so `Supervisor` and `Checker` diversify."""
         peer_group = self.workgroups.workgroups_by_name.get(peer_group_name)
         if peer_group is not None:
             members = peer_group.members_of_role(peer_cls)
@@ -773,8 +700,9 @@ class DefaultRsiWorkflow(BaseWorkflow):
             effective = self.effective_team_roles(revision.task_submission.agent_team.roles)
             allocs = [a for a in effective.get(peer_cls.role_name, ()) if a.quota != 0]
             if allocs:
+                peer_harness = allocs[0].harness or self.config.harness_or_default
                 return infer_model_family(
-                    canonical_harness_name(allocs[0].harness), allocs[0].model
+                    canonical_harness_name(peer_harness), allocs[0].model
                 )
         return None
 
@@ -787,7 +715,7 @@ class DefaultRsiWorkflow(BaseWorkflow):
         supervisors = sup_group.members_of_role(SupervisorAgent)
         if supervisors:
             return supervisors[0]
-        designer_family = self.preferred_peer_family(DESIGNERS_WORKGROUP_NAME, DesignerAgent)
+        checker_family = self.preferred_peer_family(CHECKERS_WORKGROUP_NAME, CheckerAgent)
         supervisor = await self.agent_scheduler.create_agent(
             agent_class=SupervisorAgent,
             workgroup=sup_group,
@@ -795,32 +723,32 @@ class DefaultRsiWorkflow(BaseWorkflow):
             workspace_id=workspace_id,
             is_entry_agent=False,
             saved_agent_name=self.checkpoint.supervisor_name,
-            preferred_exclude_family=designer_family,
+            preferred_exclude_family=checker_family,
         )
         self.checkpoint.supervisor_name = supervisor.agent_name
         return supervisor
 
-    async def ensure_designer_member(self, workspace_id: str) -> DesignerAgent:
-        """Ensure one live quota-eligible `DesignerAgent` in `designers` (preferring cross-family)."""
-        des_group = self.workgroups.ensure(DESIGNERS_WORKGROUP_NAME)
-        await des_group.reactivate_members(self)
-        if des_group.agents and not self.agent_scheduler.can_reuse_workgroup(des_group):
-            await des_group.close_members()
-        designers = des_group.members_of_role(DesignerAgent)
-        if designers:
-            return designers[0]
+    async def ensure_checker_member(self, workspace_id: str) -> CheckerAgent:
+        """Ensure one live quota-eligible `CheckerAgent` in `checkers` (preferring cross-family)."""
+        chk_group = self.workgroups.ensure(CHECKERS_WORKGROUP_NAME)
+        await chk_group.reactivate_members(self)
+        if chk_group.agents and not self.agent_scheduler.can_reuse_workgroup(chk_group):
+            await chk_group.close_members()
+        checkers = chk_group.members_of_role(CheckerAgent)
+        if checkers:
+            return checkers[0]
         supervisor_family = self.preferred_peer_family(SUPERVISORS_WORKGROUP_NAME, SupervisorAgent)
-        designer = await self.agent_scheduler.create_agent(
-            agent_class=DesignerAgent,
-            workgroup=des_group,
+        checker = await self.agent_scheduler.create_agent(
+            agent_class=CheckerAgent,
+            workgroup=chk_group,
             workflow=self,
             workspace_id=workspace_id,
             is_entry_agent=False,
-            saved_agent_name=self.checkpoint.designer_name,
+            saved_agent_name=self.checkpoint.checker_name,
             preferred_exclude_family=supervisor_family,
         )
-        self.checkpoint.designer_name = designer.agent_name
-        return designer
+        self.checkpoint.checker_name = checker.agent_name
+        return checker
 
     async def failover_exhausted_agent(
         self,
@@ -851,8 +779,8 @@ class DefaultRsiWorkflow(BaseWorkflow):
             paused.add((self.config.GLOBAL_WORKGROUP_NAME, self.checkpoint.coordinator_name))
         if self.checkpoint.supervisor_name:
             paused.add((SUPERVISORS_WORKGROUP_NAME, self.checkpoint.supervisor_name))
-        if self.checkpoint.designer_name:
-            paused.add((DESIGNERS_WORKGROUP_NAME, self.checkpoint.designer_name))
+        if self.checkpoint.checker_name:
+            paused.add((CHECKERS_WORKGROUP_NAME, self.checkpoint.checker_name))
         return paused
 
     async def activate_from_coordinator(self) -> None:
@@ -900,15 +828,6 @@ class DefaultRsiWorkflow(BaseWorkflow):
             return
         await self.wait_for_first_signal(
             self.operator_interrupt.wait(),
-            self.stop_requested.wait(),
-        )
-
-    async def wait_for_designer_wake(self) -> None:
-        """Wait at zero LLM cost until `designer_wake` or `stop_requested` fires."""
-        if self.designer_wake.is_set() or self.stop_requested.is_set():
-            return
-        await self.wait_for_first_signal(
-            self.designer_wake.wait(),
             self.stop_requested.wait(),
         )
 
@@ -976,7 +895,6 @@ class DefaultRsiWorkflow(BaseWorkflow):
         self.stop_requested.set()
         self.active_event.set()
         self.operator_interrupt.set()
-        self.designer_wake.set()
         self.report_requested.set()
         return mode
 
@@ -1040,7 +958,7 @@ class DefaultRsiWorkflow(BaseWorkflow):
             ("common/system.j2", "Supervisor"),
             ("coordinator/system.j2", "Coordinator"),
             ("supervisor/system.j2", "Supervisor"),
-            ("designer/system.j2", "Designer"),
+            ("checker/system.j2", "Checker"),
         ):
             render_prompt_from_dirs(
                 tpl,
@@ -1084,9 +1002,9 @@ class DefaultRsiWorkflow(BaseWorkflow):
                     "supervisor/system.j2", {"role_name": member.role_name}
                 )
                 member.update_system_prompt(merge_prompts([common_sys, role_sys]))
-            elif isinstance(member, DesignerAgent):
+            elif isinstance(member, CheckerAgent):
                 role_sys = self.render_role_prompt(
-                    "designer/system.j2", {"role_name": member.role_name}
+                    "checker/system.j2", {"role_name": member.role_name}
                 )
                 member.update_system_prompt(merge_prompts([common_sys, role_sys]))
 
@@ -1249,14 +1167,6 @@ class DefaultRsiWorkflow(BaseWorkflow):
                     branch_stop_reason=reason,
                 )
         self.checkpoint.observing_candidate_id = None
-        self.checkpoint.design_orders = [
-            (
-                order.model_copy(update={"status": "cancelled"})
-                if order.status in ("pending", "in_progress", "awaiting_review", "rework_requested")
-                else order
-            )
-            for order in self.checkpoint.design_orders
-        ]
         reclaim_retired_workspaces(
             self.exploration_pool,
             self.workspaces_directory,
@@ -1264,24 +1174,19 @@ class DefaultRsiWorkflow(BaseWorkflow):
         )
 
     def restore_saved_checkpoint(self) -> None:
-        """Restore saved member names, sequence counters, orders, transcripts, and inboxes."""
-        loaded = load_rsi_checkpoint(self.session_directory)
-        recovered_orders = [
-            (
-                order.model_copy(
-                    update={
-                        "status": "rework_requested"
-                        if bool(order.review_summary)
-                        else "pending"
-                    }
+        """Restore saved member names, sequence counters, overlay state, transcripts, and inboxes."""
+        self.checkpoint = load_rsi_checkpoint(self.session_directory)
+        for item in self.exploration_pool.list():
+            if item.exploration_id and item.status == "pending_confirmation":
+                restored = (
+                    "experimenting"
+                    if self.checkpoint.observing_candidate_id == item.exploration_id
+                    else "exploring"
                 )
-                if order.status == "in_progress"
-                else order
-            )
-            for order in loaded.design_orders
-        ]
-        self.checkpoint = loaded.model_copy(update={"design_orders": recovered_orders})
-        active_wf_file = WorkflowRunner.runtime_directory(self.session_directory) / "active_workflow.json"
+                self.exploration_pool.update(item.exploration_id, status=restored)
+        active_wf_file = (
+            WorkflowRunner.runtime_directory(self.session_directory) / "active_workflow.json"
+        )
         if active_wf_file.is_file():
             with suppress(Exception):
                 saved_wf = json.loads(active_wf_file.read_text(encoding="utf-8"))
@@ -1303,10 +1208,10 @@ class DefaultRsiWorkflow(BaseWorkflow):
             self.workgroups.ensure(SUPERVISORS_WORKGROUP_NAME).saved_agent_names[
                 SupervisorAgent.role_name
             ] = self.checkpoint.supervisor_name
-        if self.checkpoint.designer_name:
-            self.workgroups.ensure(DESIGNERS_WORKGROUP_NAME).saved_agent_names[
-                DesignerAgent.role_name
-            ] = self.checkpoint.designer_name
+        if self.checkpoint.checker_name:
+            self.workgroups.ensure(CHECKERS_WORKGROUP_NAME).saved_agent_names[
+                CheckerAgent.role_name
+            ] = self.checkpoint.checker_name
         for member_name, paths in self.checkpoint.retired_records.items():
             wg_name, sep, _ = member_name.partition("/")
             group = (
