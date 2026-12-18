@@ -5,7 +5,10 @@ SPDX-FileCopyrightText: Copyright contributors to the ForeRSI project
 
 Audit the proposed `--reference` frontier adoption plan against task revision {{ revision }} (`{{ task_file }}`).
 - Target session root: `{{ target_session_dir }}`
-- Attached `--reference` sessions:
+{% if operator_intent_paths is defined and operator_intent_paths %}- Operator intent ledger(s): {% for intent_p in operator_intent_paths %}`{{ intent_p }}`{% if not loop.last %}, {% endif %}{% endfor %}
+{% elif operator_intent_path is defined and operator_intent_path %}- Operator intent ledger: `{{ operator_intent_path }}`
+{% endif %}{% if operator_feedback is defined and operator_feedback %}- Active operator steering note: {{ operator_feedback }}
+{% endif %}- Attached `--reference` sessions:
 {% for ref in reference_sessions %}- `{{ ref.name }}`: `{{ ref.directory }}` (explorations: `{{ ref.explorations_dir }}`, workspaces: `{{ ref.workspaces_dir }}`)
 {% endfor %}
 

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the ForeRSI project
 
-"""Continuous warm `AuditorAgent` executing 5-step strategic-brain oversight and quality-gate interventions."""
+"""Continuous warm `AuditorAgent` running a 2–3 step oversight loop with isolated staging."""
 
 from __future__ import annotations
 
@@ -26,23 +26,22 @@ from forersi.workflow_runtimes.task_pool_workflow import (
     operator_intent_file_path,
 )
 from forersi.workflow_runtimes.workgroup import Workgroup
+from forersi.workflows.principles import resolve_principle_paths
 
-from .baseline_snapshot import (
-    advance_baseline_before_settlement,
-    ensure_pending_watchdog_baseline,
+from .staging import (
+    StagedDiffSummary,
+    WatchdogStagingArea,
+    collect_staged_changes,
+    prepare_watchdog_staging,
 )
-from .baseline_store import TargetMutableSnapshot, clear_pending_watchdog_baseline
 from .tools import (
     WatchdogAuditDecision,
-    WatchdogCeilingAndExternalBenchmark,
     WatchdogDeepIssueExcavation,
-    WatchdogDynamicsDiagnosis,
-    WatchdogEvidenceAudit,
+    WatchdogInspectionAudit,
     commit_watchdog_audit,
-    validate_watchdog_ceiling_benchmark,
+    is_urgent_watchdog_incident,
     validate_watchdog_deep_issue_excavation,
-    validate_watchdog_dynamics_diagnosis,
-    validate_watchdog_evidence_audit,
+    validate_watchdog_inspection,
 )
 
 if TYPE_CHECKING:
@@ -52,37 +51,26 @@ __all__ = ["AuditorAgent"]
 
 
 class AuditorAgent(BaseAgent):
-    """Stateful 5-step team brain enforcing quality standards, external SOTA vision, and verified repairs.
+    """Stateful 2–3 step session overseer coordinating teammate nudges and staged repairs.
 
-    `Auditor` maintains one continuous auto-compacted conversation across the session's lifetime and
-    executes a checkpointed 5-step state machine on each wakeup so contract standards, external SOTA
-    ceilings, portfolio coverage, and deeper sibling root causes are never skimmed:
+    `Auditor` maintains one continuous auto-compacted conversation across the session's lifetime
+    and executes a lean checkpointed state machine on each wakeup:
 
-        Step 1 `auditor/inspect_evidence.j2`
-            --> `ask(WatchdogEvidenceAudit)` (hard task/`operator_intent.md` standards, 100% parity,
-                                              `inaccurate_node_ids`, `tainted_mature_node_ids`)
-        Step 2 `auditor/benchmark_ceiling.j2`
-            --> `ask(WatchdogCeilingAndExternalBenchmark)` (external SOTA/papers/repos & true physical/
-                                                            mathematical/design ceiling gap)
-        Step 3 `auditor/diagnose_dynamics.j2`
-            --> `ask(WatchdogDynamicsDiagnosis)` (portfolio coverage, deep-work protection, multi-parent
-                                                  synthesis, mid-run `shared/` evolution, quotas & craft)
-            +-- ANY defect / tainted `mature` / ceiling blind spot / unstaffed objective / unmerged leader
-                / shallow stagnation / `feedback` detected:
-                  --> Step 4 `auditor/excavate_deeper_issues.j2`
-                      --> `ask(WatchdogDeepIssueExcavation)` (sweep untouched roles, earlier nodes & KB)
-        Step 5 `auditor/review.j2`
-            --> directly repair any target `shared/`, `knowledge_base/`, `workspaces/`, or
-                `operator_intent.md` files on disk + write `<draft_report_path>`
-            --> `ask(WatchdogAuditDecision)` (`observe` with nudges/directions, or blind-checked `intervene`)
+        Step 1 `auditor/inspect_and_diagnose.j2`
+            --> `ask(WatchdogInspectionAudit)` (primary transcripts, contracts/parity, role health,
+                                                portfolio, resources, and on-demand SOTA/ceiling)
+            +-- ANY defect / anomaly / `feedback` AND not `urgent_incident_mode`:
+                  --> Step 2 `auditor/excavate_deeper_issues.j2`
+                      --> `ask(WatchdogDeepIssueExcavation)` (sweep untouched roles & earlier records)
+        Step 3 `auditor/review.j2`
+            --> prepare `<sidecar>/runtime/workflow/staging/review-<N>/{shared,knowledge_base}/`
+            --> stage repairs strictly inside staging + write `<draft_report_path>`
+            --> `ask(WatchdogAuditDecision)` (`observe` for nudges/directions, or blind-checked `intervene`)
     """
 
     role_name = "Auditor"
-    full_filesystem_access = True
     step_models = (
-        WatchdogEvidenceAudit,
-        WatchdogCeilingAndExternalBenchmark,
-        WatchdogDynamicsDiagnosis,
+        WatchdogInspectionAudit,
         WatchdogDeepIssueExcavation,
         WatchdogAuditDecision,
     )
@@ -95,22 +83,15 @@ class AuditorAgent(BaseAgent):
         *,
         workflow: SidecarWatchdogWorkflow,
     ) -> None:
-        """Initialize 5-step `Auditor` submission models with full filesystem authority."""
+        """Initialize 2–3 step `Auditor` submission models without global filesystem escape."""
         self.workflow = workflow
         self.review_number = workflow.checkpoint.review_number
         self.current_draft_report_path: Path | None = None
-        self.pre_turn_mutable_snapshot: TargetMutableSnapshot | None = None
-        self.current_evidence: WatchdogEvidenceAudit | None = None
-        self.current_ceiling: WatchdogCeilingAndExternalBenchmark | None = None
-        self.current_diagnosis: WatchdogDynamicsDiagnosis | None = None
+        self.current_staging: WatchdogStagingArea | None = None
+        self.current_inspection: WatchdogInspectionAudit | None = None
         self.current_excavation: WatchdogDeepIssueExcavation | None = None
         super().__init__(agent_name, workgroup, agent_config, workflow=workflow)
         self.refresh_system_prompt()
-
-    def clear_turn_mutable_snapshot(self) -> None:
-        """Clear the pre-review baseline snapshot in memory and on disk once an audit settles."""
-        self.pre_turn_mutable_snapshot = None
-        clear_pending_watchdog_baseline(self.workflow.session_directory)
 
     def refresh_system_prompt(self) -> None:
         """Render or refresh `Auditor` system instructions against active prompt directories."""
@@ -142,17 +123,14 @@ class AuditorAgent(BaseAgent):
         wake_reasons: tuple[str, ...],
         target_snapshot: SessionSnapshot | None,
         feedback: str | None = None,
-    ) -> tuple[WatchdogAuditDecision, Path, dict[str, object]]:
-        """Execute one checkpointed 5-step `Auditor` turn and return `(decision, draft_report_path, target_context)`.
-
-        5-step `Auditor` state machine (`ResumableCycleSession`):
-            `start_resumable_cycle` (Steps 1-4 cached by `cycle_signature`)
-                --> Step 1 (`"evidence"`): `WatchdogEvidenceAudit` (hard contracts, parity, tainted `mature` check)
-                --> Step 2 (`"ceiling"`):  `WatchdogCeilingAndExternalBenchmark` (external SOTA & ceiling gap)
-                --> Step 3 (`"diagnosis"`): `WatchdogDynamicsDiagnosis` (portfolio, deep work, synthesis, `shared/` speed)
-                +-- `any_issue_discovered` --> Step 4 (`"excavation"`): `WatchdogDeepIssueExcavation`
-                --> Step 5 (`None`, uncached live settlement): `WatchdogAuditDecision` (`commit_watchdog_audit`)
-        """
+    ) -> tuple[
+        WatchdogAuditDecision,
+        Path,
+        dict[str, object],
+        WatchdogStagingArea,
+        StagedDiffSummary,
+    ]:
+        """Execute one checkpointed 2–3 step `Auditor` turn with isolated staging for file edits."""
         sidecar_intent = operator_intent_file_path(self.workflow.session_directory)
         target_intent = operator_intent_file_path(target_session_dir)
         intent_digest = operator_intent_digest(sidecar_intent, target_intent)
@@ -191,15 +169,8 @@ class AuditorAgent(BaseAgent):
         self.review_number = cycle.review_number
         draft_report_path = cycle.review_path
         self.current_draft_report_path = draft_report_path
-        self.pre_turn_mutable_snapshot = ensure_pending_watchdog_baseline(
-            target_session_dir,
-            review_number=self.review_number,
-            workflow=self.workflow,
-            auditor=self,
-        )
-        self.current_evidence = None
-        self.current_ceiling = None
-        self.current_diagnosis = None
+        self.current_staging = None
+        self.current_inspection = None
         self.current_excavation = None
 
         target_context = (
@@ -240,103 +211,81 @@ class AuditorAgent(BaseAgent):
                     getattr(exploration_subflow, "ready_to_conclude", ())
                 )
 
-        base_context: dict[str, object] = {
+        urgent_incident_mode = is_urgent_watchdog_incident(wake_reasons)
+        principle_paths = [
+            str(path) for path in resolve_principle_paths(("oversight", "eval", "ui_copy"))
+        ]
+        shared_step_context: dict[str, object] = {
             "revision": revision.revision_number,
             "task_file": target_task_file,
             "review_number": self.review_number,
             "draft_report_path": draft_report_path.resolve(),
             "target_session_dir": target_session_dir.resolve(),
             "is_attached": parent is not None,
+            "urgent_incident_mode": urgent_incident_mode,
             "wake_reasons": wake_reasons,
-            "target_snapshot": target_snapshot.to_dict() if target_snapshot else None,
-            "target_context": target_context,
-            "live_queues": live_queues,
+            "principle_paths": principle_paths,
+            "state_card_path": str(cycle.state_card_path),
             "feedback": feedback,
             "tool": WatchdogAuditDecision.tool_name,
         }
         try:
-            self.workflow.checkpoint.current_stage = "evidence_inspection"
-            evidence = await cycle.run_step(
-                "evidence",
-                WatchdogEvidenceAudit,
-                template="auditor/inspect_evidence.j2",
-                context={**base_context, "step_tool": WatchdogEvidenceAudit.tool_name},
-                step=f"watchdog_evidence_{self.review_number}",
-                validate=lambda item: validate_watchdog_evidence_audit(
+            self.workflow.checkpoint.current_stage = "inspection"
+            inspection = await cycle.run_step(
+                "inspection",
+                WatchdogInspectionAudit,
+                template="auditor/inspect_and_diagnose.j2",
+                context={
+                    **shared_step_context,
+                    "target_snapshot": target_snapshot.to_dict() if target_snapshot else None,
+                    "target_context": target_context,
+                    "live_queues": live_queues,
+                    "step_tool": WatchdogInspectionAudit.tool_name,
+                },
+                step=f"watchdog_inspection_{self.review_number}",
+                validate=lambda item: validate_watchdog_inspection(
                     self,
                     item,
                     target_dir=target_session_dir,
                     has_target_records=has_target_records,
                 ),
                 retry_prompt=(
-                    f"Read raw target transcripts, artifacts, and evaluation harnesses and submit `{WatchdogEvidenceAudit.tool_name}`."
+                    f"Read raw target transcripts, artifacts, and evaluation harnesses and submit `{WatchdogInspectionAudit.tool_name}`."
                 ),
             )
-            self.current_evidence = evidence
-
-            self.workflow.checkpoint.current_stage = "ceiling_benchmark"
-            ceiling = await cycle.run_step(
-                "ceiling",
-                WatchdogCeilingAndExternalBenchmark,
-                template="auditor/benchmark_ceiling.j2",
-                context={
-                    **base_context,
-                    "evidence": evidence.model_dump(),
-                    "step_tool": WatchdogCeilingAndExternalBenchmark.tool_name,
-                },
-                step=f"watchdog_ceiling_{self.review_number}",
-                validate=lambda item: validate_watchdog_ceiling_benchmark(self, item),
-                retry_prompt=(
-                    "Survey external SOTA/literature (when permitted) or compute concrete physical/"
-                    f"mathematical/design ceiling bounds and submit `{WatchdogCeilingAndExternalBenchmark.tool_name}`."
-                ),
+            self.current_inspection = inspection
+            cycle.write_state_card(
+                [
+                    f"# Watchdog Cycle #{self.review_number} State Card",
+                    f"- Target: `{target_session_dir.resolve()}` (`attached={parent is not None}`, `urgent={urgent_incident_mode}`)",
+                    f"- Wake reasons: {', '.join(wake_reasons)}",
+                    f"- Parity ok: {inspection.evaluation_complete_and_accurate} | inaccurate={inspection.inaccurate_node_ids} | tainted_mature={inspection.tainted_mature_node_ids}",
+                    f"- Flags: unstaffed={inspection.unstaffed_or_neglected_objectives}, unmerged={inspection.unmerged_leader_ids}, shallow={inspection.stagnating_in_shallow_tweaks}",
+                    f"- Summary: {inspection.summary[:320]}",
+                ]
             )
-            self.current_ceiling = ceiling
-
-            self.workflow.checkpoint.current_stage = "dynamics_diagnosis"
-            diagnosis = await cycle.run_step(
-                "diagnosis",
-                WatchdogDynamicsDiagnosis,
-                template="auditor/diagnose_dynamics.j2",
-                context={
-                    **base_context,
-                    "evidence": evidence.model_dump(),
-                    "ceiling": ceiling.model_dump(),
-                    "step_tool": WatchdogDynamicsDiagnosis.tool_name,
-                },
-                step=f"watchdog_dynamics_{self.review_number}",
-                validate=lambda item: validate_watchdog_dynamics_diagnosis(self, item),
-                retry_prompt=(
-                    f"Diagnose all 4 research dynamics dimensions and submit `{WatchdogDynamicsDiagnosis.tool_name}`."
-                ),
-            )
-            self.current_diagnosis = diagnosis
 
             any_issue_discovered = bool(
-                evidence.discovered_issues
-                or not evidence.evaluation_complete_and_accurate
-                or evidence.inaccurate_node_ids
-                or evidence.tainted_mature_node_ids
-                or evidence.abandoned_fixable_failure_ids
-                or ceiling.discovered_issues
-                or diagnosis.discovered_issues
-                or diagnosis.unstaffed_or_neglected_objectives
-                or diagnosis.unmerged_leader_ids
-                or diagnosis.stagnating_in_shallow_tweaks
+                inspection.discovered_issues
+                or not inspection.evaluation_complete_and_accurate
+                or inspection.inaccurate_node_ids
+                or inspection.tainted_mature_node_ids
+                or inspection.abandoned_fixable_failure_ids
+                or inspection.unstaffed_or_neglected_objectives
+                or inspection.unmerged_leader_ids
+                or inspection.stagnating_in_shallow_tweaks
                 or (feedback and feedback.strip())
                 or "operator_steering" in wake_reasons
             )
-            if any_issue_discovered:
+            if any_issue_discovered and not urgent_incident_mode:
                 self.workflow.checkpoint.current_stage = "deep_issue_excavation"
                 self.current_excavation = await cycle.run_step(
                     "excavation",
                     WatchdogDeepIssueExcavation,
                     template="auditor/excavate_deeper_issues.j2",
                     context={
-                        **base_context,
-                        "evidence": evidence.model_dump(),
-                        "ceiling": ceiling.model_dump(),
-                        "diagnosis": diagnosis.model_dump(),
+                        **shared_step_context,
+                        "inspection_issues": inspection.discovered_issues,
                         "step_tool": WatchdogDeepIssueExcavation.tool_name,
                     },
                     step=f"watchdog_excavation_{self.review_number}",
@@ -351,38 +300,43 @@ class AuditorAgent(BaseAgent):
                     ),
                 )
 
-            if self.pre_turn_mutable_snapshot is not None:
-                self.pre_turn_mutable_snapshot = advance_baseline_before_settlement(
-                    self.pre_turn_mutable_snapshot,
-                    target_session_dir,
-                    workflow=self.workflow,
-                    auditor=self,
-                )
+            staging = prepare_watchdog_staging(
+                self.workflow.session_directory,
+                target_session_dir,
+                review_number=self.review_number,
+            )
+            self.current_staging = staging
             self.workflow.checkpoint.current_stage = "action_settlement"
             decision = await cycle.run_step(
                 None,
                 WatchdogAuditDecision,
                 template="auditor/review.j2",
                 context={
-                    **base_context,
-                    "evidence": evidence.model_dump(),
-                    "ceiling": ceiling.model_dump(),
-                    "diagnosis": diagnosis.model_dump(),
-                    "excavation": (
-                        self.current_excavation.model_dump()
+                    **shared_step_context,
+                    "live_queues": live_queues,
+                    "staging_root": staging.staging_root,
+                    "staged_shared_dir": staging.shared_dir,
+                    "staged_knowledge_base_dir": staging.knowledge_base_dir,
+                    "inaccurate_node_ids": inspection.inaccurate_node_ids,
+                    "tainted_mature_node_ids": inspection.tainted_mature_node_ids,
+                    "unstaffed_or_neglected_objectives": inspection.unstaffed_or_neglected_objectives,
+                    "unmerged_leader_ids": inspection.unmerged_leader_ids,
+                    "stagnating_in_shallow_tweaks": inspection.stagnating_in_shallow_tweaks,
+                    "planned_actions": (
+                        self.current_excavation.planned_actions
                         if self.current_excavation is not None
-                        else None
+                        else []
                     ),
                 },
                 step=f"watchdog_review_{self.review_number}",
                 validate=lambda item: commit_watchdog_audit(self, item),
                 retry_prompt=(
-                    f"Write your review to `{draft_report_path}` and submit a consistent action via `{WatchdogAuditDecision.tool_name}`."
+                    f"Write your review to `{draft_report_path}` (staging any `shared/` or `knowledge_base/` edits under `{staging.staging_root}`) and submit `{WatchdogAuditDecision.tool_name}`."
                 ),
             )
-            return decision, draft_report_path, target_context
+            staged_diff = collect_staged_changes(staging)
+            return decision, draft_report_path, target_context, staging, staged_diff
         finally:
-            self.current_evidence = None
-            self.current_ceiling = None
-            self.current_diagnosis = None
+            self.current_inspection = None
             self.current_excavation = None
+            self.current_staging = None

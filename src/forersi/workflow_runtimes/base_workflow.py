@@ -24,6 +24,7 @@ from forersi.agent_runtimes.usage import (
     build_session_usage_summary,
     collect_session_usage,
     collect_single_member_usage,
+    latest_member_prompt_tokens,
     normalize_short_harness,
     read_saved_session_usage,
     save_session_usage,
@@ -562,6 +563,16 @@ class BaseWorkflow(ABC):
                 return
 
             self.member_usage_watermarks[wm_key] = matched.usage
+            observe_prompt = getattr(agent, "observe_turn_prompt_tokens", None)
+            if callable(observe_prompt):
+                prompt_tokens = latest_member_prompt_tokens(
+                    self.session_directory,
+                    workgroup_name,
+                    agent_name,
+                    short_harness,
+                )
+                if prompt_tokens > 0:
+                    observe_prompt(prompt_tokens)
             clean_ids = tuple(dict.fromkeys(nid for nid in node_ids if nid))
             if clean_ids:
                 for node_id, share in zip(clean_ids, delta.split(len(clean_ids)), strict=True):

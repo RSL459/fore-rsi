@@ -29,6 +29,8 @@ from forersi.workflow_runtimes.workgroup import Workgroup
 from ..agents.explorer import ExplorerAgent
 from ..checkpoint import (
     EXPLORERS_WORKGROUP_NAME,
+    BaselineMeasurementEntry,
+    DeferredPublicationCheckpoint,
     ExplorerSlotCheckpoint,
     ExplorerSlotStage,
     TaskDefaultWorkflowCheckpoint,
@@ -99,11 +101,11 @@ class ExplorerSlot:
     lifetime so codebase understanding, external research, and probe findings compound across nodes.
 
     Stage transitions:
-        [Priority 1: `ready_to_conclude`] --> author-preferred warm slot --> `conclude`
+        [Priority 1: `pending_baseline_publications` / `ready_to_conclude`] --> author-preferred warm slot
             +-- `InNodeContinuation` (`retry_experiment` / `advance_experiment`) --> `implement`
             +-- `publish=False` (`start_new_round` / `continue_exploration`)     --> self-retire
-            +-- `publish=True` or `finish` --> `review_publication` (`AttachedCheckerSidecar`)
-        [Priority 2: new node] --> continuous warm session --> `select_direction` --> `implement`
+            +-- `publish=True` or `finish` --> `review_publication` (`AttachedCheckerSidecar`, or deferred until `#0` settles)
+        [Priority 2: new node] --> continuous warm session --> `select_direction` (inline `submit_exploration_update`, or `implement`)
             +-- `has_experiment=True`  --> detach async experiment & continue next round
             +-- `has_experiment=False` --> `conclude` immediately in same session
     """
@@ -118,13 +120,15 @@ class ExplorerSlot:
     continuation_conclusion: str | None = None
     continuation_publish: bool = False
     continuation_is_finish: bool = False
+    continuation_baseline_snapshot: tuple[BaselineMeasurementEntry, ...] | None = None
+    continuation_candidate_measurements_snapshot: tuple[BaselineMeasurementEntry, ...] | None = None
+    continuation_candidate_adopted_conditions: tuple[str, ...] | None = None
 
     dormant: bool = False
     awaiting_experiment_id: str | None = None
     idle_search_state: SearchState | None = None
     waiting_on_backpressure: bool = False
     proposing_direction: bool = False
-    concluding_item: bool = False
     active_llm_step: bool = False
     working_focus: str | None = None
     finish_review_attempts: int = 0
@@ -154,6 +158,9 @@ class ExplorerSlot:
         self.continuation_conclusion = None
         self.continuation_publish = False
         self.continuation_is_finish = False
+        self.continuation_baseline_snapshot = None
+        self.continuation_candidate_measurements_snapshot = None
+        self.continuation_candidate_adopted_conditions = None
         self.working_focus = None
 
     def enter_implement(
@@ -169,6 +176,9 @@ class ExplorerSlot:
         self.continuation_conclusion = None
         self.continuation_publish = False
         self.continuation_is_finish = False
+        self.continuation_baseline_snapshot = None
+        self.continuation_candidate_measurements_snapshot = None
+        self.continuation_candidate_adopted_conditions = None
 
     def enter_conclude(
         self,
@@ -180,6 +190,9 @@ class ExplorerSlot:
         self.continuation_conclusion = None
         self.continuation_publish = False
         self.continuation_is_finish = False
+        self.continuation_baseline_snapshot = None
+        self.continuation_candidate_measurements_snapshot = None
+        self.continuation_candidate_adopted_conditions = None
 
     def enter_publication_review(
         self,
@@ -189,6 +202,9 @@ class ExplorerSlot:
         conclusion: str,
         publish: bool,
         is_finish: bool,
+        baseline_snapshot: tuple[BaselineMeasurementEntry, ...] | None = None,
+        candidate_measurements_snapshot: tuple[BaselineMeasurementEntry, ...] | None = None,
+        candidate_adopted_conditions: tuple[str, ...] | None = None,
     ) -> None:
         """Record a pending `AttachedCheckerSidecar.review_publication` request for resumability."""
         self.stage = "review_publication"
@@ -197,6 +213,9 @@ class ExplorerSlot:
         self.continuation_conclusion = conclusion
         self.continuation_publish = publish
         self.continuation_is_finish = is_finish
+        self.continuation_baseline_snapshot = baseline_snapshot
+        self.continuation_candidate_measurements_snapshot = candidate_measurements_snapshot
+        self.continuation_candidate_adopted_conditions = candidate_adopted_conditions
 
     def reset_round_counters(self) -> None:
         """Clear per-node review and abort counters without erasing cross-node unadopted streaks."""
@@ -228,6 +247,21 @@ class ExplorerSlot:
         self.continuation_conclusion = cp.continuation_conclusion
         self.continuation_publish = cp.continuation_publish
         self.continuation_is_finish = cp.continuation_is_finish
+        self.continuation_baseline_snapshot = (
+            tuple(cp.continuation_baseline_snapshot)
+            if cp.continuation_baseline_snapshot is not None
+            else None
+        )
+        self.continuation_candidate_measurements_snapshot = (
+            tuple(cp.continuation_candidate_measurements_snapshot)
+            if cp.continuation_candidate_measurements_snapshot is not None
+            else None
+        )
+        self.continuation_candidate_adopted_conditions = (
+            tuple(cp.continuation_candidate_adopted_conditions)
+            if cp.continuation_candidate_adopted_conditions is not None
+            else None
+        )
         self.finish_review_attempts = cp.finish_review_attempts
         self.rounds_without_progress = cp.rounds_without_progress
 
@@ -253,6 +287,21 @@ class ExplorerSlot:
             continuation_conclusion=self.continuation_conclusion,
             continuation_publish=self.continuation_publish,
             continuation_is_finish=self.continuation_is_finish,
+            continuation_baseline_snapshot=(
+                list(self.continuation_baseline_snapshot)
+                if self.continuation_baseline_snapshot is not None
+                else None
+            ),
+            continuation_candidate_measurements_snapshot=(
+                list(self.continuation_candidate_measurements_snapshot)
+                if self.continuation_candidate_measurements_snapshot is not None
+                else None
+            ),
+            continuation_candidate_adopted_conditions=(
+                list(self.continuation_candidate_adopted_conditions)
+                if self.continuation_candidate_adopted_conditions is not None
+                else None
+            ),
         )
 
 
@@ -268,6 +317,7 @@ class ExplorerPoolBase:
     slots: dict[str, ExplorerSlot]
     in_flight_experiments: dict[str, asyncio.Task[None]]
     ready_to_conclude: deque[str]
+    pending_baseline_publications: dict[str, DeferredPublicationCheckpoint]
     pending_implementation_items: deque[str]
     pending_implementation_feedback: dict[str, str]
     pending_continuation_parents: deque[str]
@@ -357,10 +407,12 @@ class ExplorerPoolBase:
         return existing
 
     def can_start_new_direction(self) -> bool:
-        """Apply async queue backpressure once a full replacement wave of unstarted items waits."""
+        """Gate Wave-1 until Wave-0 runbook study settles, then apply async queue backpressure."""
         exp_subflow = getattr(self.workflow, "experiments", None)
         if exp_subflow is None:
             return True
+        if self.workflow.needs_runbook_study() and exp_subflow.runbook_study_in_progress:
+            return False
         waiting = len(exp_subflow.unassigned_waiting_ids)
         if waiting == 0:
             return True
@@ -432,7 +484,11 @@ class ExplorerPoolBase:
                 ):
                     continue
                 if (
-                    self.next_claimable_conclusion_id(slot.explorer_name, excluded_ids=set())
+                    self.next_claimable_baseline_publication_id(
+                        slot.explorer_name, excluded_ids=set()
+                    )
+                    is not None
+                    or self.next_claimable_conclusion_id(slot.explorer_name, excluded_ids=set())
                     is not None
                     or self.next_claimable_implementation_id(
                         slot.explorer_name, excluded_ids=set(), fast_fix_only=True
@@ -464,7 +520,7 @@ class ExplorerPoolBase:
         # Stage 3: Wake free dormant slots first, then spawn new `explorer-k` members (`explorer-5`,
         # `explorer-6`, ...) whenever earlier Explorers are waiting on queued/running experiments so
         # concurrently working Explorers stay at `quota`.
-        claimed_conclude_ids, claimed_impl_ids = self.preclaim_poised_slot_queues()
+        claimed_pub_ids, claimed_conclude_ids, claimed_impl_ids = self.preclaim_poised_slot_queues()
         can_open = self.can_start_new_direction()
         self.has_fast_fix_implementations()
         self.has_pending_implementations()
@@ -480,7 +536,11 @@ class ExplorerPoolBase:
             ),
         )
         has_dormant_claimable = any(
-            self.next_claimable_conclusion_id(s.explorer_name, excluded_ids=claimed_conclude_ids)
+            self.next_claimable_baseline_publication_id(
+                s.explorer_name, excluded_ids=claimed_pub_ids
+            )
+            is not None
+            or self.next_claimable_conclusion_id(s.explorer_name, excluded_ids=claimed_conclude_ids)
             is not None
             or self.next_claimable_implementation_id(
                 s.explorer_name,
@@ -491,7 +551,10 @@ class ExplorerPoolBase:
             for s in dormant_candidates
         )
         has_new_slot_claimable = (
-            self.next_claimable_conclusion_id(None, excluded_ids=claimed_conclude_ids) is not None
+            self.next_claimable_baseline_publication_id(None, excluded_ids=claimed_pub_ids)
+            is not None
+            or self.next_claimable_conclusion_id(None, excluded_ids=claimed_conclude_ids)
+            is not None
             or self.next_claimable_implementation_id(
                 None,
                 excluded_ids=claimed_impl_ids,
@@ -509,7 +572,27 @@ class ExplorerPoolBase:
                 self.workflow.save_checkpoint()
             return
 
-        unclaimed_conclude_total = sum(
+        baseline_pubs_ready = self.baseline_settled or not self.has_active_baseline()
+        unclaimed_pub_total = (
+            sum(
+                1
+                for cid in self.pending_baseline_publications
+                if cid not in claimed_pub_ids
+                and (
+                    not self.is_item_reserved_for_other_live_author(cid, None)
+                    or any(
+                        self.next_claimable_baseline_publication_id(
+                            s.explorer_name, excluded_ids=claimed_pub_ids
+                        )
+                        == cid
+                        for s in dormant_candidates
+                    )
+                )
+            )
+            if baseline_pubs_ready
+            else 0
+        )
+        unclaimed_conclude_total = unclaimed_pub_total + sum(
             1
             for cid in self.ready_to_conclude
             if cid not in claimed_conclude_ids
@@ -566,7 +649,11 @@ class ExplorerPoolBase:
                     (
                         idx
                         for idx, cand in enumerate(dormant_candidates)
-                        if self.next_claimable_conclusion_id(
+                        if self.next_claimable_baseline_publication_id(
+                            cand.explorer_name, excluded_ids=claimed_pub_ids
+                        )
+                        is not None
+                        or self.next_claimable_conclusion_id(
                             cand.explorer_name, excluded_ids=claimed_conclude_ids
                         )
                         is not None
@@ -579,24 +666,25 @@ class ExplorerPoolBase:
             else:
                 dormant_match_idx = 0 if dormant_candidates else None
                 cand_name = dormant_candidates[0].explorer_name if dormant_candidates else None
+            claim_pub = self.next_claimable_baseline_publication_id(
+                cand_name, excluded_ids=claimed_pub_ids
+            )
             claim_conclude = self.next_claimable_conclusion_id(
                 cand_name, excluded_ids=claimed_conclude_ids
             )
-            if over_quota and claim_conclude is None:
+            for_conclude = claim_pub is not None or claim_conclude is not None
+            if over_quota and not for_conclude:
                 break
-            for_conclude = claim_conclude is not None
-            if (
-                not for_conclude
-                and max_total_slots is not None
-                and (
-                    occupied_slots >= max_total_slots
-                    or (dormant_match_idx is None and len(self.slots) >= max_total_slots)
-                )
-            ):
+            at_slot_cap = max_total_slots is not None and (
+                occupied_slots >= max_total_slots
+                or (dormant_match_idx is None and len(self.slots) >= max_total_slots)
+            )
+            can_wake_dormant_for_pub = claim_pub is not None and dormant_match_idx is not None
+            if at_slot_cap and claim_conclude is None and not can_wake_dormant_for_pub:
                 break
             claim_impl = (
                 None
-                if claim_conclude is not None or over_quota
+                if for_conclude or over_quota
                 else self.next_claimable_implementation_id(
                     cand_name,
                     excluded_ids=claimed_impl_ids,
@@ -604,7 +692,7 @@ class ExplorerPoolBase:
                 )
             )
             if (
-                claim_conclude is None
+                not for_conclude
                 and claim_impl is None
                 and (not can_open or not self.needs_search_slot())
             ):
@@ -621,7 +709,10 @@ class ExplorerPoolBase:
                 if slot is None:
                     break
             occupied_slots += 1
-            if claim_conclude is not None:
+            if claim_pub is not None:
+                claimed_pub_ids.add(claim_pub)
+                assignment = NewExplorationRound()
+            elif claim_conclude is not None:
                 claimed_conclude_ids.add(claim_conclude)
                 assignment = NewExplorationRound()
             elif claim_impl is not None:
@@ -827,7 +918,11 @@ class ExplorerPoolBase:
             active_llm = sum(1 for s in self.slots.values() if s.active_llm_step)
             if quota == "unlimited" or (
                 quota > 0
-                and (active_llm < quota or slot.item_id == BASELINE_ID or slot.stage == "conclude")
+                and (
+                    active_llm < quota
+                    or slot.item_id == BASELINE_ID
+                    or slot.stage in ("conclude", "review_publication")
+                )
             ):
                 break
             await self.wait_for_signal(state_changed, quota_changed)
@@ -983,10 +1078,15 @@ class ExplorerPoolBase:
         self.wake_dispatcher()
 
     def conclude_author_names(self) -> set[str]:
-        """Return `explorer_name`s whose own settled items are waiting in `ready_to_conclude`."""
+        """Return `explorer_name`s whose own settled conclusions or ready deferred publications wait."""
         authors: set[str] = set()
         pool = self.workflow.exploration_pool
-        for cid in self.ready_to_conclude:
+        ready_pubs = (
+            tuple(self.pending_baseline_publications)
+            if (self.baseline_settled or not self.has_active_baseline())
+            else ()
+        )
+        for cid in (*ready_pubs, *self.ready_to_conclude):
             with suppress(FileNotFoundError, KeyError):
                 owner = pool.get(cid).explorer_name
                 if owner:
@@ -1009,9 +1109,40 @@ class ExplorerPoolBase:
                     author_slot is not None
                     and not author_slot.dormant
                     and author_slot.paused_error is None
+                    and (
+                        author_slot.awaiting_experiment_id is None
+                        or author_slot.awaiting_experiment_id == item_id
+                    )
                 ):
                     return True
         return False
+
+    def next_claimable_baseline_publication_id(
+        self,
+        claimer_explorer_name: str | None,
+        *,
+        excluded_ids: set[str],
+    ) -> str | None:
+        """Return the next deferred `#1+` publication ready to enter blind Checker review."""
+        if not self.pending_baseline_publications:
+            return None
+        if not self.baseline_settled and self.has_active_baseline():
+            return None
+        pool = self.workflow.exploration_pool
+        if claimer_explorer_name:
+            for cand_id in self.pending_baseline_publications:
+                if cand_id in excluded_ids:
+                    continue
+                with suppress(FileNotFoundError, KeyError):
+                    if pool.get(cand_id).explorer_name == claimer_explorer_name:
+                        return cand_id
+        for alt_id in self.pending_baseline_publications:
+            if alt_id in excluded_ids:
+                continue
+            if self.is_item_reserved_for_other_live_author(alt_id, claimer_explorer_name):
+                continue
+            return alt_id
+        return None
 
     def next_claimable_conclusion_id(
         self,
@@ -1080,8 +1211,9 @@ class ExplorerPoolBase:
             return alt_id
         return None
 
-    def preclaim_poised_slot_queues(self) -> tuple[set[str], set[str]]:
-        """Reserve conclusion and pending-implementation items already poised on free active slots."""
+    def preclaim_poised_slot_queues(self) -> tuple[set[str], set[str], set[str]]:
+        """Reserve ready deferred publications, conclusions, and implementations poised on active slots."""
+        claimed_pub_ids: set[str] = set()
         claimed_conclude_ids: set[str] = set()
         claimed_impl_ids: set[str] = set()
         can_open = self.can_start_new_direction()
@@ -1099,6 +1231,12 @@ class ExplorerPoolBase:
             key=lambda s: explorer_sort_key(s.explorer_name),
         )
         for slot in poised_slots:
+            pid = self.next_claimable_baseline_publication_id(
+                slot.explorer_name, excluded_ids=claimed_pub_ids
+            )
+            if pid is not None:
+                claimed_pub_ids.add(pid)
+                continue
             cid = self.next_claimable_conclusion_id(
                 slot.explorer_name, excluded_ids=claimed_conclude_ids
             )
@@ -1112,15 +1250,15 @@ class ExplorerPoolBase:
             )
             if iid is not None:
                 claimed_impl_ids.add(iid)
-        return claimed_conclude_ids, claimed_impl_ids
+        return claimed_pub_ids, claimed_conclude_ids, claimed_impl_ids
 
     def wake_idle_search_slots(self) -> bool:
-        """Wake parked slots when claimable `ready_to_conclude`, fast-fixes, frontier, or backpressure change."""
+        """Wake parked slots when deferred publications, conclusions, fast-fixes, frontier, or backpressure change."""
         woke_any = False
         can_open = self.can_start_new_direction()
         self.has_fast_fix_implementations()
         self.has_pending_implementations()
-        claimed_conclude_ids, claimed_impl_ids = self.preclaim_poised_slot_queues()
+        claimed_pub_ids, claimed_conclude_ids, claimed_impl_ids = self.preclaim_poised_slot_queues()
         current = self.current_search_state()
         conclude_authors = self.conclude_author_names()
         waiting_authors = self.waiting_author_names()
@@ -1171,17 +1309,27 @@ class ExplorerPoolBase:
                 continue
             if not slot.waiting_on_backpressure and slot.idle_search_state is None:
                 continue
-            claim_conclude = self.next_claimable_conclusion_id(
-                slot.explorer_name, excluded_ids=claimed_conclude_ids
+            claim_pub = self.next_claimable_baseline_publication_id(
+                slot.explorer_name, excluded_ids=claimed_pub_ids
+            )
+            claim_conclude = (
+                self.next_claimable_conclusion_id(
+                    slot.explorer_name, excluded_ids=claimed_conclude_ids
+                )
+                if claim_pub is None
+                else None
             )
             claim_impl = (
                 self.next_claimable_implementation_id(
                     slot.explorer_name, excluded_ids=claimed_impl_ids, fast_fix_only=not can_open
                 )
-                if claim_conclude is None
+                if claim_pub is None and claim_conclude is None
                 else None
             )
-            if claim_conclude is not None:
+            if claim_pub is not None:
+                claimed_pub_ids.add(claim_pub)
+                slot.begin_round()
+            elif claim_conclude is not None:
                 claimed_conclude_ids.add(claim_conclude)
                 slot.begin_round()
             elif claim_impl is not None:
@@ -1200,6 +1348,26 @@ class ExplorerPoolBase:
             slot.waiting_on_backpressure = False
             slot.idle_search_state = None
             woke_any = True
+
+        # If every Explorer slot is parked on `awaiting_experiment_id` (`working_slots == []` and
+        # no free dormant slot exists), wake one parked slot (preferring the deferred item's author)
+        # so ready `pending_baseline_publications` never starve under `elastic_slots=False`.
+        if not any(s.is_working_slot() for s in self.slots.values()) and not any(
+            s.dormant and s.awaiting_experiment_id is None for s in self.slots.values()
+        ):
+            for slot in ordered_slots:
+                if slot.awaiting_experiment_id is None:
+                    continue
+                claim_pub = self.next_claimable_baseline_publication_id(
+                    slot.explorer_name, excluded_ids=claimed_pub_ids
+                )
+                if claim_pub is not None:
+                    slot.awaiting_experiment_id = None
+                    slot.dormant = False
+                    claimed_pub_ids.add(claim_pub)
+                    slot.begin_round(NewExplorationRound())
+                    woke_any = True
+                    break
         return woke_any
 
     def clear_idle_search_states(self) -> None:
@@ -1232,7 +1400,7 @@ class ExplorerPoolBase:
         self.wake_dispatcher()
 
     async def wait_until_can_conclude(self, exploration_item_id: str) -> None:
-        """Hold candidate conclusions with `adoptable_conditions` until `#0` settles."""
+        """Hold candidate conclusions with `adoptable_conditions` until `#0` has measurements or settles."""
         scheduler = self.workflow.agent_scheduler
         while not self.workflow.task.should_stop:
             state_changed = self.state_changed
@@ -1241,9 +1409,65 @@ class ExplorerPoolBase:
                 break
             await self.wait_for_signal(state_changed, quota_changed)
 
+    def needs_settled_baseline_for_publication(
+        self,
+        item_id: str,
+        *,
+        publish: bool,
+        is_finish: bool,
+    ) -> bool:
+        """Return True when publishing `item_id` depends on `#0`'s settled baseline measurements."""
+        if item_id == BASELINE_ID:
+            return False
+        if is_finish:
+            return True
+        if not publish:
+            return False
+        try:
+            item = self.workflow.exploration_pool.get(item_id)
+        except (FileNotFoundError, KeyError):
+            return False
+        return bool(item.adopted_conditions)
+
+    def has_baseline_measurements(self) -> bool:
+        """Return True once `#0` has settled, needs no experiment, or has usable measurements on disk."""
+        if self.baseline_settled:
+            return True
+        try:
+            baseline = self.workflow.exploration_pool.get(BASELINE_ID)
+        except (FileNotFoundError, KeyError):
+            return True
+        if baseline.status in ("mature", "retired"):
+            return True
+        if not baseline.experiment_spec:
+            return True
+        return (
+            baseline.experiment_result is not None
+            and not baseline.cleanup_pending
+            and any(m.status != "failed" for m in baseline.measurements)
+        )
+
+    def item_measurements_snapshot(
+        self, item_id: str
+    ) -> tuple[tuple[str, str, str, float | None], ...]:
+        """Return `item_id`'s current measurement signature to detect re-measurement or invalidation."""
+        try:
+            item = self.workflow.exploration_pool.get(item_id)
+        except (FileNotFoundError, KeyError):
+            return ()
+        return tuple((m.condition, m.metric, m.status, m.value) for m in item.measurements)
+
+    def baseline_measurements_snapshot(self) -> tuple[tuple[str, str, str, float | None], ...]:
+        """Return `#0`'s current measurement signature to detect re-measurement during parallel conclusions."""
+        return self.item_measurements_snapshot(BASELINE_ID)
+
     def can_conclude_item(self, exploration_item_id: str) -> bool:
-        """Return False only when a candidate with valid metrics reaches conclusion before `#0` settles."""
-        if self.baseline_settled or exploration_item_id == BASELINE_ID:
+        """Return False only when a candidate with valid metrics waits for `#0`'s measurements."""
+        if (
+            self.baseline_settled
+            or exploration_item_id == BASELINE_ID
+            or self.has_baseline_measurements()
+        ):
             return True
         if not self.has_active_baseline():
             self.mark_baseline_settled()
@@ -1259,13 +1483,10 @@ class ExplorerPoolBase:
             for slot in self.slots.values()
         )
 
-    def has_active_concluders(self) -> bool:
-        """Return True while any active Explorer slot is executing `conclude_exploration`."""
-        return any(not slot.dormant and slot.concluding_item for slot in self.slots.values())
-
     def restore_from_checkpoint(self, checkpoint: TaskDefaultWorkflowCheckpoint) -> None:
         """Restore `explorers` pool slots, async experiments, and `ready_to_conclude` on resume."""
         self.slots.clear()
+        self.pending_baseline_publications = {}
         self.pending_implementation_items = deque(
             dict.fromkeys(checkpoint.pending_implementation_items)
         )
@@ -1358,14 +1579,27 @@ class ExplorerPoolBase:
                                 cp.continuation_conclusion = None
                                 cp.continuation_publish = False
                                 cp.continuation_is_finish = False
+                                cp.continuation_baseline_snapshot = None
+                                cp.continuation_candidate_measurements_snapshot = None
+                                cp.continuation_candidate_adopted_conditions = None
                     cp.completed_stages = len(item.prior_stage_durations)
             reconciled_slots.append(cp)
 
+        self.pending_baseline_publications = {
+            dp.item_id: dp.model_copy(deep=True)
+            for dp in checkpoint.pending_baseline_publications
+            if dp.item_id != BASELINE_ID
+            and dp.item_id in items_by_id
+            and dp.item_id not in claimed_items
+            and dp.item_id not in self.in_flight_experiments
+            and items_by_id[dp.item_id].status in ("exploring", "approved")
+        }
         self.ready_to_conclude = deque(
             cid
             for cid in self.ready_to_conclude
             if cid in items_by_id
             and cid not in claimed_items
+            and cid not in self.pending_baseline_publications
             and items_by_id[cid].status in ("exploring", "approved")
         )
         self.pending_implementation_items = deque(
@@ -1376,6 +1610,7 @@ class ExplorerPoolBase:
             and cid not in claimed_items
             and cid not in self.in_flight_experiments
             and cid not in self.ready_to_conclude
+            and cid not in self.pending_baseline_publications
             and items_by_id[cid].status in ("exploring", "approved", "pending_confirmation")
             and items_by_id[cid].experiment_result is None
         )
@@ -1385,6 +1620,7 @@ class ExplorerPoolBase:
                 item_id in claimed_items
                 or item_id in self.in_flight_experiments
                 or item_id in self.ready_to_conclude
+                or item_id in self.pending_baseline_publications
                 or item_id in self.pending_implementation_items
                 or item.status not in ("exploring", "approved", "pending_confirmation")
             ):
@@ -1476,6 +1712,10 @@ class ExplorerPoolBase:
         """Return `ready_to_conclude` item IDs for `checkpoint.json`."""
         return list(self.ready_to_conclude)
 
+    def snapshot_pending_baseline_publications(self) -> list[DeferredPublicationCheckpoint]:
+        """Return deferred `#1+` publication payloads awaiting `#0` settlement for `checkpoint.json`."""
+        return [dp.model_copy(deep=True) for dp in self.pending_baseline_publications.values()]
+
     def snapshot_pending_implementations(self) -> list[str]:
         """Return deferred `pending_implementation_items` IDs for `checkpoint.json`."""
         return [
@@ -1493,6 +1733,7 @@ class ExplorerPoolBase:
         """Clear persistent slot and conclusion queues when the session finalizes completely."""
         self.slots.clear()
         self.ready_to_conclude.clear()
+        self.pending_baseline_publications.clear()
         self.pending_implementation_items.clear()
         self.pending_implementation_feedback.clear()
         self.pending_continuation_parents.clear()
@@ -1542,6 +1783,7 @@ class ExplorerPoolBase:
         if (
             self.in_flight_experiments
             or self.ready_to_conclude
+            or self.pending_baseline_publications
             or self.has_pending_implementations()
             or self.has_continuation_parents()
             or self.requested_directions
@@ -1577,6 +1819,11 @@ class ExplorerPoolBase:
             if slot.is_working_slot() and slot.required_parent_exploration_id is not None
         }
         active.update(self.pending_continuation_parents)
+        active.update(
+            dp.required_parent_exploration_id
+            for dp in self.pending_baseline_publications.values()
+            if dp.required_parent_exploration_id is not None
+        )
         return active
 
     def explorer_pool_quota(self) -> Quota:

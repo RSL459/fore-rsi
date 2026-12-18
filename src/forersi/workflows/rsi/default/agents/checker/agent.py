@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the ForeRSI project
 
-"""Independent 3-pass `CheckerAgent` auditing `Supervisor` `mature` promotions and `finish` requests."""
+"""Independent 2-pass `CheckerAgent` auditing `Supervisor` `mature` promotions and `finish` requests."""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -12,6 +13,12 @@ from typing import TYPE_CHECKING
 from forersi.config import AgentConfig
 from forersi.utils.prompt_renderer import merge_prompts
 from forersi.workflow_runtimes.base_agent import BaseAgent
+from forersi.workflow_runtimes.checker_challenge import (
+    SOCRATIC_CHALLENGE_TEMPLATE,
+    SocraticChallengeDecision,
+    build_challenge_prompt_context,
+    validate_socratic_challenge,
+)
 from forersi.workflow_runtimes.exploration_pool import ExplorationItem
 from forersi.workflow_runtimes.loader import load_workflow_class_from_directory
 from forersi.workflow_runtimes.session_monitor import (
@@ -21,15 +28,16 @@ from forersi.workflow_runtimes.session_monitor import (
 from forersi.workflow_runtimes.task import TaskRevision
 from forersi.workflow_runtimes.task_pool_workflow import (
     coordinator_transcript_paths,
+    decision_ledger_file_path,
     operator_intent_file_path,
 )
 from forersi.workflow_runtimes.workgroup import Workgroup
+from forersi.workflows.principles import resolve_principle_paths
 
+from ..supervisor.tools import measure_workflow_prompt_volume
 from .tools import (
-    InnerEvidenceAndDynamicsAudit,
     WorkflowCheckDecision,
     WorkflowCodeAndCraftAudit,
-    validate_inner_evidence_and_dynamics_audit,
     validate_workflow_check,
     validate_workflow_code_and_craft_audit,
 )
@@ -42,28 +50,24 @@ __all__ = ["CheckerAgent"]
 
 
 class CheckerAgent(BaseAgent):
-    """Independent 3-pass auditor verifying candidate workflow quality and inner empirical evidence.
+    """Independent 2-pass blind reviewer verifying candidate workflow quality and inner empirical evidence.
 
     `Checker` wakes only on `promote_candidate` (`mature` settlement) and `finish`, resetting its
-    conversation before every audit and executing three focused sequential passes so neither workflow
-    code/prompt craft nor raw inner empirical evidence is skimmed:
+    conversation before every audit and executing two focused sequential passes:
 
-        `reset_conversation` (fresh independent audit context)
+        `reset_conversation` (fresh independent context)
             --> Pass 1 `checker/pass1_code_and_craft.j2`
                 --> `ask(WorkflowCodeAndCraftAudit)` (full candidate `.py`/`.j2` reads, Bash load/lint,
-                                                      three-way split, optimization-task-agnosticism, zero `_foo`/buzzwords)
-            --> Pass 2 `checker/pass2_inner_evidence.j2`
-                --> `ask(InnerEvidenceAndDynamicsAudit)` (raw inner transcripts/`artifacts/`/`lineage.sqlite3`,
-                                                          100% workload parity, real frontier velocity & synthesis)
-            --> Pass 3 `checker/check_workflow.j2`
-                --> `ask(WorkflowCheckDecision)` (deterministic cross-pass gate blocking `approved=True`
-                                                  whenever Pass 1 or Pass 2 recorded defects)
+                                                      hygiene, single-owner craft, task-agnosticism)
+            --> Pass 2 `checker/pass2_evidence_and_verdict.j2`
+                --> `ask(WorkflowCheckDecision)` (raw inner transcripts/`artifacts/`/`lineage.sqlite3`,
+                                                  workload parity, research velocity & final verdict)
     """
 
     role_name = "Checker"
     step_models = (
+        SocraticChallengeDecision,
         WorkflowCodeAndCraftAudit,
-        InnerEvidenceAndDynamicsAudit,
         WorkflowCheckDecision,
     )
 
@@ -75,7 +79,7 @@ class CheckerAgent(BaseAgent):
         *,
         workflow: RsiDefaultWorkflow,
     ) -> None:
-        """Register 3-pass `Checker` MCP submissions and render Checker instructions."""
+        """Register 2-pass `Checker` MCP submissions and render Checker instructions."""
         self.workflow = workflow
         self.active_candidate_id: str | None = None
         super().__init__(agent_name, workgroup, agent_config, workflow=workflow)
@@ -93,6 +97,48 @@ class CheckerAgent(BaseAgent):
         """Attribute audit token spend to the candidate workflow currently under review."""
         return (self.active_candidate_id,) if self.active_candidate_id else ()
 
+    async def challenge_design(
+        self,
+        revision: TaskRevision,
+        *,
+        target_member: str,
+        trigger_reason: str,
+        transcript_paths: Sequence[Path],
+        artifact_paths: Sequence[Path],
+    ) -> SocraticChallengeDecision:
+        """Run a fresh-context pre-edit Socratic challenge on Supervisor's structural design plan."""
+        await self.reset_conversation()
+        outer_intent = operator_intent_file_path(self.workflow.session_directory)
+        decision_ledger = decision_ledger_file_path(self.workflow.session_directory)
+        principle_paths = resolve_principle_paths(("oversight", "eval", "code_style", "ui_copy"))
+        all_artifacts = [
+            *artifact_paths,
+            *([decision_ledger] if decision_ledger.is_file() else ()),
+        ]
+        context = build_challenge_prompt_context(
+            target_member=target_member,
+            trigger_reason=trigger_reason,
+            task_file=revision.revision_file_path,
+            operator_intent_path=outer_intent,
+            principle_paths=principle_paths,
+            transcript_paths=transcript_paths,
+            artifact_paths=all_artifacts,
+        )
+        prompt = self.workflow.render_role_prompt(SOCRATIC_CHALLENGE_TEMPLATE, context)
+        return await self.ask(
+            prompt,
+            SocraticChallengeDecision,
+            step="socratic_challenge",
+            validate=lambda item: validate_socratic_challenge(
+                item,
+                base_directory=self.workflow.session_directory,
+            ),
+            retry_prompt=(
+                f"Read the listed primary files and submit 0 to 3 sharp premise questions via "
+                f"`{SocraticChallengeDecision.tool_name}`."
+            ),
+        )
+
     async def review_workflow_submission(
         self,
         revision: TaskRevision,
@@ -101,30 +147,27 @@ class CheckerAgent(BaseAgent):
         candidate: ExplorationItem | None,
         inner_snapshot: SessionSnapshot | None,
     ) -> WorkflowCheckDecision:
-        """Run a fresh-context 3-pass independent audit on `candidate` (`promote_candidate`) or `finish`."""
-        await self.agent_runtime.reset_conversation()
+        """Run a fresh-context 2-pass blind audit on `candidate` (`promote_candidate`) or `finish`."""
+        await self.reset_conversation()
         self.active_candidate_id = candidate.exploration_id if candidate is not None else None
         try:
-            record_path = None
             candidate_dir: Path | None = None
             inherited_prompt_directories: list[str] = []
-            if candidate is not None and candidate.exploration_id is not None:
-                item_directory = self.workflow.exploration_pool.item_directory(
-                    candidate.exploration_id,
-                    candidate.name,
-                )
-                record_path = (item_directory / candidate.exploration_record_path).resolve()
-                if candidate.code_workspace_path and Path(candidate.code_workspace_path).is_dir():
-                    candidate_dir = Path(candidate.code_workspace_path).resolve()
-                    with suppress(Exception):
-                        loaded_class = load_workflow_class_from_directory(candidate_dir)
-                        for prompt_dir in getattr(loaded_class, "prompts_dirs", ()):
-                            resolved_prompt_dir = Path(prompt_dir).resolve()
-                            if (
-                                resolved_prompt_dir.is_dir()
-                                and not resolved_prompt_dir.is_relative_to(candidate_dir)
-                            ):
-                                inherited_prompt_directories.append(str(resolved_prompt_dir))
+            if (
+                candidate is not None
+                and candidate.exploration_id is not None
+                and candidate.code_workspace_path
+                and Path(candidate.code_workspace_path).is_dir()
+            ):
+                candidate_dir = Path(candidate.code_workspace_path).resolve()
+                with suppress(Exception):
+                    loaded_class = load_workflow_class_from_directory(candidate_dir)
+                    for prompt_dir in getattr(loaded_class, "prompts_dirs", ()):
+                        resolved_prompt_dir = Path(prompt_dir).resolve()
+                        if resolved_prompt_dir.is_dir() and not resolved_prompt_dir.is_relative_to(
+                            candidate_dir
+                        ):
+                            inherited_prompt_directories.append(str(resolved_prompt_dir))
 
             self.workflow.sync_inner_session_candidate_bindings()
             candidate_sessions = (
@@ -155,19 +198,30 @@ class CheckerAgent(BaseAgent):
                 )
             )
             outer_intent_path = operator_intent_file_path(self.workflow.session_directory)
+            decision_ledger = decision_ledger_file_path(self.workflow.session_directory)
+            principle_paths = [
+                str(path)
+                for path in resolve_principle_paths(("oversight", "eval", "code_style", "ui_copy"))
+            ]
+            baseline_path = self.workflow.baseline_workspace_path()
+            prompt_volume = (
+                measure_workflow_prompt_volume(candidate_dir, baseline_directory=baseline_path)
+                if candidate_dir is not None
+                else None
+            )
             base_context = {
                 "revision": revision.revision_number,
                 "task_file": revision.revision_file_path.resolve(),
                 "operator_intent_path": outer_intent_path if outer_intent_path.is_file() else None,
+                "decision_ledger_path": str(decision_ledger) if decision_ledger.is_file() else None,
+                "principle_paths": principle_paths,
                 "coordinator_transcript_paths": coordinator_transcript_paths(
                     self.workflow.session_directory
                 ),
-                "is_finish": decision.action == "finish",
+                "is_finish": decision.action == "finish" or decision.finalize_session,
                 "candidate": candidate,
-                "record_path": record_path,
                 "inherited_prompt_directories": tuple(inherited_prompt_directories),
-                "analysis_summary": decision.analysis_summary,
-                "experiment_summary": decision.experiment_summary,
+                "prompt_volume": prompt_volume,
                 "proposed_measurements": [
                     measurement.model_dump(mode="json") for measurement in decision.measurements
                 ],
@@ -177,10 +231,8 @@ class CheckerAgent(BaseAgent):
                 "output_directory": self.workflow.session_directory.parent.resolve(),
                 "managed_inner_sessions": tuple(self.workflow.checkpoint.managed_inner_sessions),
                 "candidate_inner_sessions": dict(self.workflow.checkpoint.candidate_inner_sessions),
-                "inner_snapshot": inner_snapshot.to_dict() if inner_snapshot is not None else None,
-                "inner_context": inner_context,
                 "spend_telemetry": self.workflow.combined_spend_telemetry(),
-                "baseline_path": self.workflow.baseline_workspace_path(),
+                "baseline_path": baseline_path,
                 "pool_items": self.workflow.exploration_pool.list(),
             }
             user_header = self.workflow.render_role_prompt(
@@ -215,49 +267,34 @@ class CheckerAgent(BaseAgent):
             )
 
             pass2_prompt = self.workflow.render_role_prompt(
-                "checker/pass2_inner_evidence.j2",
+                "checker/pass2_evidence_and_verdict.j2",
                 {
                     **base_context,
-                    "pass1": pass1.model_dump(),
-                    "step_tool": InnerEvidenceAndDynamicsAudit.tool_name,
-                },
-            )
-            pass2 = await self.ask(
-                pass2_prompt,
-                InnerEvidenceAndDynamicsAudit,
-                step="pass2_inner_evidence_and_dynamics_audit",
-                validate=lambda item: validate_inner_evidence_and_dynamics_audit(
-                    self.workflow,
-                    item,
-                    has_inner_records=has_inner_records,
-                    inner_session_directory=inner_session_directory,
-                ),
-                retry_prompt=(
-                    f"Inspect raw inner session transcripts, artifacts, and deliverables firsthand and submit `{InnerEvidenceAndDynamicsAudit.tool_name}`."
-                ),
-            )
-
-            pass3_prompt = self.workflow.render_role_prompt(
-                "checker/check_workflow.j2",
-                {
-                    **base_context,
-                    "pass1": pass1.model_dump(),
-                    "pass2": pass2.model_dump(),
+                    "inner_snapshot": inner_snapshot.to_dict()
+                    if inner_snapshot is not None
+                    else None,
+                    "inner_context": inner_context,
+                    "pass1": {
+                        "blank_slate_and_three_way_split_clean": pass1.blank_slate_and_three_way_split_clean,
+                        "optimization_task_agnostic_and_craft_clean": pass1.optimization_task_agnostic_and_craft_clean,
+                        "code_and_prompt_defects": pass1.code_and_prompt_defects,
+                    },
                     "tool": WorkflowCheckDecision.tool_name,
                 },
             )
             return await self.ask(
-                pass3_prompt,
+                pass2_prompt,
                 WorkflowCheckDecision,
-                step="check_workflow",
+                step="pass2_inner_evidence_and_verdict",
                 validate=lambda item: validate_workflow_check(
                     self.workflow,
                     item,
                     pass1=pass1,
-                    pass2=pass2,
+                    has_inner_records=has_inner_records,
+                    inner_session_directory=inner_session_directory,
                 ),
                 retry_prompt=(
-                    f"Synthesize Pass 1 and Pass 2 consistently and submit your verdict via "
+                    f"Inspect raw inner transcripts/artifacts directly and submit your final verdict via "
                     f"`{WorkflowCheckDecision.tool_name}`."
                 ),
             )

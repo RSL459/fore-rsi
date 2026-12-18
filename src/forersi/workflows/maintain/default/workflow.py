@@ -1,15 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the ForeRSI project
 
-"""Built-in `forersi-maintain` workflow for Layer-3 ForeRSI repository maintenance and multi-pass PR review.
+"""Built-in `forersi-maintain` workflow for Layer-3 ForeRSI repository maintenance and blind PR review.
 
-`ForersiMaintainWorkflow` (`--workflow forersi-maintain`, paired 1-to-1 with the standalone cross-agent
-skill `.agents/skills/forersi-maintain/SKILL.md`) consolidates discoveries from `--reference` sessions
-or user requests into blank-slate upstream ForeRSI code inside isolated Git worktrees, runs an 8-step
-Maintainer pipeline (separating implementation, full-module dead-code/ownership review, 5-dimension
-craft/symmetry self-audit, and full local verification gates), enforces strict explicit user
-authorization before any remote `git push` or GitHub PR action, and runs a mandatory 4-pass
-full-module blind `Checker` review.
+`ForersiMaintainWorkflow` (`--workflow forersi-maintain`, sharing `scripts/verify_local.py` and
+standalone topic standards with `.agents/skills/forersi-maintain/SKILL.md`) consolidates
+`--reference` discoveries or user requests inside isolated Git worktrees using an adaptive 3-stage
+`Maintainer` flow, a brief fresh-context pre-edit Socratic `Checker` challenge on structural edits,
+explicit authorization checks before any remote `git push` / GitHub PR action, and a 2-pass
+zero-poisoning blind `Checker` review.
 """
 
 from __future__ import annotations
@@ -49,25 +48,19 @@ __all__ = [
 
 
 class ForersiMaintainWorkflow(LeadCheckerPoolWorkflow[ForersiMaintainCheckpoint]):
-    """Orchestrate 8-step `Maintainer` repository maintenance/PR review and 4-pass blind `Checker` verification.
+    """Orchestrate adaptive 3-stage `Maintainer` work and 2-pass blind `Checker` verification.
 
     End-to-end Layer-3 `forersi-maintain` flow:
         Coordinator (`global`)     --> `submit_task` (`Maintainer` + `Checker`, `allow_remote_pr_actions=False`)
-            --> [8-Step Maintainer State Machine (`Maintainer`)]
-                  Step 1: `git log -S/-L`, `--reference` transcripts, & live symmetric Impact sweep
-                  +-- any defect / PR review / correction --> Step 2 `MaintenanceDeepIssueExcavation`
-                  Step 3: 3-route comparison, protected invariants, & blank-slate deletion plan (`BlankSlateDesignPlan`)
-                  Step 4: `create_maintenance_candidate` (`git worktree add`) + implementation (`WorktreeImplementationReport`)
-                  Step 5: full-module reading, dead-code/retired-concept subtraction & single-owner review (`ModuleArchitectureSelfAudit`)
-                  Step 6: command-backed 5-dimension craft/symmetry/task-agnostic self-audit (`CraftAndSymmetrySelfAudit`)
-                  Step 7: full local verification gates & build-artifact cleanup (`WorktreeVerificationReport`)
-                  Step 8: `promote_candidate` / `finish` (`MaintenanceTurnDecision`) --------+
-                                                                                             v
-            <-- [Four-Pass Zero-Poisoning Blind Audit (`Checker`, fresh context)] <----------+
-                  Pass 1: raw-intent premise check, full modified/caller/consumer file reads, failure & symmetric paths
-                  Pass 2: `git log -S/-L` invariants, causal bounds, repo-wide dead-code/retired-concept subtraction, task-agnosticism
-                  Pass 3: command-backed `_foo`/naming/ordering/SPDX/ASCII-docstring, UI/copy, anti-buzzword, bold-free EN/ZH docs
-                  Pass 4: local verification gates, PR auth boundary, & deterministic zero-defect verdict
+            --> [Adaptive 3-Stage Maintainer Loop (`Maintainer`)]
+                  Stage 1 (`ScopeAndDesignPlan`): `git log -S/-L`, `--reference` evidence, 3-route comparison, & protected invariants
+                  +-- `major_structural` edit --> pre-edit Socratic challenge (`Checker`, file paths only)
+                  Stage 2 (`WorktreeExecutionAndAudit`): isolated worktree edit, full-module cleanup, & `scripts/verify_local.py`
+                  Stage 3 (`MaintenanceTurnDecision`): `promote_candidate` / `retire_candidate` / `finish` -----+
+                                                                                                                v
+            <-- [Two-Pass Zero-Poisoning Blind Audit (`Checker`, fresh context)] <------------------------------+
+                  Pass 1 (`BlindTechnicalReview`): blind reconstruction, git-history invariants, adversarial probe
+                  Pass 2 (`MaintenanceCheckDecision`): hygiene, local verification, PR auth boundary & final verdict
     """
 
     workflow_name = "forersi-maintain"
@@ -107,7 +100,7 @@ class ForersiMaintainWorkflow(LeadCheckerPoolWorkflow[ForersiMaintainCheckpoint]
         self.checkpoint.active_candidate_id = None
 
     async def run_lead_subflow(self, workspace_id: str) -> None:
-        """Drive the 8-step `Maintainer` + 4-pass blind `Checker` loop."""
+        """Drive the adaptive 3-stage `Maintainer` + 2-pass blind `Checker` loop."""
         await run_maintenance_subflow(self, workspace_id)
 
     def workflow_accessible_directories(self) -> tuple[Path, ...]:

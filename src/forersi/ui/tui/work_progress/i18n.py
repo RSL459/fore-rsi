@@ -733,6 +733,7 @@ ZH_TRANSLATIONS: dict[str, str] = {
     "Coordinator": "协调",
     "Explorer": "探索",
     "Supervisor": "监督",
+    "Maintainer": "维护",
     "Auditor": "稽核",
     "Verifier": "核验",
     "Curator": "编纂",

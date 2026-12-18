@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "resume_workflow",
-    "steer_verifier",
+    "steer_checker",
     "stop_workflow",
     "submit_task",
 ]
@@ -36,24 +36,23 @@ async def submit_task(
 ) -> dict[str, int]:
     """Convert the user's verification goal, target session, and invariants into a task declaration.
 
-    `sidecar-checker` uses a 3-role team (`Coordinator`, `Verifier`, `Checker`). Allocate
-    `Verifier` (`quota: 1`) for isolated adversarial/holdout/parity probing, and `Checker`
-    (`quota: 1`, preferentially a distinct model family) for independent blind sign-off. Omit
-    `Coordinator` from `agent_team.roles`.
+    `sidecar-checker` uses a 2-role team (`Coordinator`, `Checker`). Allocate `Checker`
+    (`quota: 1`, preferentially a distinct model family) for isolated blind verification and
+    audit sign-off. Omit `Coordinator` from `agent_team.roles`.
     """
     return await submit_lead_checker_task(
         task_submission,
         workflow=workflow,
-        role_guidance="(`Verifier` and `Checker`).",
+        role_guidance="(`Checker`).",
     )
 
 
-async def steer_verifier(
+async def steer_checker(
     note: RequiredText,
     *,
     workflow: SidecarCheckerWorkflow,
 ) -> dict[str, str]:
-    """Deliver an immediate operator verification instruction to Verifier."""
+    """Deliver an immediate operator verification instruction to Checker."""
     return await steer_lead_member_tool(note, workflow=workflow)
 
 

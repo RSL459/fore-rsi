@@ -1,0 +1,24 @@
+{#
+SPDX-License-Identifier: Apache-2.0
+SPDX-FileCopyrightText: Copyright contributors to the ForeRSI project
+#}
+
+Watchdog Review #{{ review_number }}: Step 1 (Primary Evidence, Role Health & Portfolio Diagnosis) for revision {{ revision }} (`{{ task_file }}`).
+- Target session root: `{{ target_session_dir | default("(none)") }}` (`attached_companion={{ (is_attached | default(true)) | tojson }}`)
+- Wake reasons: `{{ (wake_reasons | default([])) | list | tojson }}`{% if urgent_incident_mode is defined and urgent_incident_mode %} [URGENT INCIDENT MODE: skip slow literature surveys and go straight to stabilizing crashes, stalls, or resource blocks]{% endif %}
+{% if principle_paths is defined and principle_paths %}- Relevant principle files: {% for p in principle_paths %}`{{ p }}`{% if not loop.last %}, {% endif %}{% endfor %}
+{% endif %}{% if target_snapshot is defined and target_snapshot %}- Target session snapshot: `{{ target_snapshot | tojson }}`
+{% endif %}{% if live_queues is defined and live_queues %}- Live queue & streak telemetry: `{{ live_queues | tojson }}`
+{% endif %}{% if target_context is defined and target_context %}- Target session paths, recent nodes, usage, resets, & transcripts (provided once in Step 1): `{{ target_context | tojson }}`
+{% endif %}{% if feedback is defined and feedback %}
+`Checker` or operator feedback:
+{{ feedback }}
+{% endif %}
+
+{% include "principles/core_principles.j2" %}
+
+Step 1 checklist (read primary files on disk directly; never rely on derived reports alone):
+1. Contracts, parity & `Checker` depth: inspect `{{ task_file }}`, `operator_intent_path`, `coordinator_transcript_paths`, raw `artifacts/`, `shared/` scripts (`target_profile.md`, `experiment_runbook.md`), `lineage.sqlite3`, candidate workspaces/patches, and worker + `subworkflows/sidecar-checker/` transcripts. Verify 100% `#0` workload parity (`inaccurate_node_ids`), check every `mature` node for contract violations (`tainted_mature_node_ids`), and flag abandoned fixable failures (`abandoned_fixable_failure_ids`).
+2. All-role health & portfolio dynamics: check `Explorer` stalls/unverified self-retires, `Experimenter` calibration and queue inflation, `Checker` approval depth, unstaffed high-sensitivity objectives (`unstaffed_or_neglected_objectives`), unmerged complementary leaders (`unmerged_leader_ids`), shallow micro-tweak stagnation (`stagnating_in_shallow_tweaks`), `shared/` fast-screen velocity, process/disk hygiene, and `<target_session>/knowledge_base/` accuracy (as the session's sole KB writer). Audit `metric_progress` for sustained proxy-metric or stepping-stone divergence (`settled_since_best` and `mature_since_best` climbing across repeated `mature` nodes while primary target metrics stay flat), distinguishing fixed ceiling guardrails (`100%` accuracy / `0` errors), orthogonal Pareto specialization, and genuine deep foundation building from branches repeatedly banking weaker secondary splits. Protect branches doing genuine deep algorithmic work.
+3. On-demand external SOTA & ceiling check (`external_sota_and_ceiling_notes`): on Wave-1 foundation launch or when the team hits a plateau or new bottleneck, verify `--reference` heritage and check external community SOTA / physical bounds so the team does not stagnate in an echo chamber; skip redundant web searches on healthy routine pulses or urgent incidents.
+4. Record concrete defects in `discovered_issues` and submit `{{ step_tool }}`.

@@ -56,22 +56,15 @@ repos:
         files: ^(src/forersi/.*\.(py|pyi)|pyproject\.toml|\.pre-commit-config\.yaml)$
         pass_filenames: false
 
-      - id: forersi-craft-audit
-        name: ForeRSI Layer-3 craft and documentation invariants
+      - id: forersi-repo-hygiene
+        name: ForeRSI repository hygiene (syntax, __all__, Jinja2, KB, SPDX, EN/ZH pairs)
         entry: >-
-          uv run --no-sync python -c 'import os, subprocess, sys;
+          uv run --no-sync python -c 'import subprocess, sys;
           subprocess.call([sys.executable, "-c", "import jinja2, loguru"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) != 0
           and subprocess.check_call(["uv", "sync", "--frozen", "--no-install-project", "--quiet"]);
-          env = {**os.environ, "PYTHONPATH": "src"};
-          raise SystemExit(subprocess.call([
-          sys.executable, "-m", "forersi.workflows.maintain.craft_audit",
-          "--root", ".", "--strict",
-          "src/forersi", "scripts", "docs", "tasks", ".agents",
-          "README.md", "README_zh.md", "CONTRIBUTING.md", "CONTRIBUTING_zh.md", "AGENTS.md",
-          "terminal/src/client/shell/sidebar_fore_rsi"
-          ], env=env))'
+          raise SystemExit(subprocess.call([sys.executable, "scripts/verify_local.py", "--hygiene-only"]))'
         language: system
-        files: ^(src/forersi/|scripts/|docs/|tasks/|\.agents/|terminal/src/client/shell/sidebar_fore_rsi/|(README|README_zh|CONTRIBUTING|CONTRIBUTING_zh|AGENTS)\.md$|\.pre-commit-config\.yaml$)
+        files: ^(src/forersi/|scripts/|docs/|tasks/|terminal/src/client/shell/sidebar_fore_rsi/|AGENTS\.md$|\.pre-commit-config\.yaml$)
         pass_filenames: false
 
       - id: forersi-terminal-format

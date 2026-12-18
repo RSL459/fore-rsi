@@ -3,22 +3,27 @@ SPDX-License-Identifier: Apache-2.0
 SPDX-FileCopyrightText: Copyright contributors to the ForeRSI project
 #}
 
-Blind RSI Checker Pass 1/3 (Candidate Workflow Code, Prompt Craft & Optimization-Task-Agnosticism Audit) for task revision {{ revision }} (`{{ task_file }}`).
+Blind RSI Checker Pass 1/2 (Candidate Workflow Code, Prompt Volume & Task-Agnostic Craft) for task revision {{ revision }} (`{{ task_file }}`).
 - Audit target: `{{ "session finish" if (is_finish is defined and is_finish) else (("candidate #" ~ candidate.exploration_id ~ " (" ~ candidate.name ~ ")") if (candidate is defined and candidate) else "workflow candidate") }}`
 {% if baseline_path is defined and baseline_path %}- Baseline `#0` workflow directory: `{{ baseline_path }}`
-{% endif %}{% if inherited_prompt_directories is defined and inherited_prompt_directories %}- Inherited built-in parent prompt directories (inspect alongside overlay `prompts/`): `{{ inherited_prompt_directories | list | tojson }}`
-{% endif %}{% if operator_intent_path is defined and operator_intent_path %}- Operator intent & extrapolated verification ledger: `{{ operator_intent_path }}`
+{% endif %}{% if inherited_prompt_directories is defined and inherited_prompt_directories %}- Inherited built-in parent prompt directories: `{{ inherited_prompt_directories | list | tojson }}`
+{% endif %}{% if operator_intent_path is defined and operator_intent_path %}- Operator intent ledger: `{{ operator_intent_path }}`
+{% endif %}{% if decision_ledger_path is defined and decision_ledger_path %}- Historical decision rationale ledger (check WHY prior changes happened): `{{ decision_ledger_path }}`
+{% endif %}{% if principle_paths is defined and principle_paths %}- Relevant principle files: {% for p in principle_paths %}`{{ p }}`{% if not loop.last %}, {% endif %}{% endfor %}
 {% endif %}{% if coordinator_transcript_paths is defined and coordinator_transcript_paths %}- Outer `Coordinator` transcripts: `{{ coordinator_transcript_paths | tojson }}`
+{% endif %}{% if prompt_volume is defined and prompt_volume %}- Prompt volume check (`.j2` bytes & >900-char walls): `{{ prompt_volume | tojson }}`
 {% endif %}{% if candidate is defined and candidate %}
 Candidate `#{{ candidate.exploration_id }}` (`{{ candidate.name }}`, status=`{{ candidate.status }}`, parents={{ candidate.parent_exploration_ids }}):
 - Directory (primary audit target): `{{ candidate.code_workspace_path }}`
-{% if record_path is defined and record_path %}- Candidate record (untrusted claim to verify): `{{ record_path }}`
-{% endif %}{% endif %}{% if pool_items is defined and pool_items %}
+{% endif %}{% if pool_items is defined and pool_items %}
 Workflow pool:
 {% for item in pool_items %}- `#{{ item.exploration_id }}` `{{ item.name }}` (`{{ item.status }}`, parents={{ item.parent_exploration_ids }}, dir=`{{ item.code_workspace_path }}`)
 {% endfor %}{% endif %}
 
-Do NOT trust `Supervisor`'s `record.md`. Inspect the candidate workflow's underlying code, dead-code hygiene, prompt contracts, standalone/hot-switch reliability, and optimization-task-agnostic craft directly on disk (treating any single spotted flaw as a canary to inspect untouched sibling role prompts and Python hooks):
-1. Read `{{ task_file }}`{% if operator_intent_path is defined and operator_intent_path %}, `{{ operator_intent_path }}`{% endif %}, complete candidate `.py`, `.j2`, and `knowledge_base/` files (plus any `inherited_prompt_directories`), and `diff -ru` against `{{ baseline_path if (baseline_path is defined and baseline_path) else "parent" }}` (`inspected_candidate_files`, never `record.md` alone).
-2. Run concrete Bash commands (`verification_commands_run`) to verify the candidate workflow loads cleanly standalone, renders all `.j2` templates without undefined variables, and passes syntax/lint checks.
-3. Verify historical designs & past pitfalls (`git log -S/-L` on modified workflow files, intact child-workflow template-block/hook inheritance, zero revival of falsified traps from `retired` candidates or `runtime/workflow_archive/`), 6-month scalability without rigid word/time/retry caps, single-owner modular maintainability and dead-code removal (whole-file drift cleanup, single-owner decomposition under `agents/<role>/` and `subflows/` rather than bloated god-files, zero mechanical file fragmentation / 1-line forwarding shells / parallel mutable `dict`s / reverse host callbacks, zero write-only attributes or unreferenced helpers masked by `__all__`, and zero copy-pasted parsers or state-machine boilerplate across roles), the three-way ownership split, continuous working-role conversations (resetting only blind `Checker`), minimal MCP surface (zero Bash/file-edit wrappers), optimization-task-agnosticism across inference, design, and Kaggle when evolving general workflows, human-readable node titles/`record.md` contracts (short Arabic-numeral titles, 3-sentence non-specialist openings free of host/slot/symbol clutter, tasteful `·` moderation without splitting phrases), complete unabbreviated function/parameter/local names, zero `_foo` leading-underscore helpers, strict top-down layout (primary classes & entry points on screen 1), code-aligned ASCII flow docstrings, zero compatibility shims or defensive null-masks, and zero AI buzzwords, recording every concrete defect in `code_and_prompt_defects` and calling `{{ step_tool }}`.
+{% include "principles/core_principles.j2" %}
+
+Zero-poisoning Pass-1 rules (`Supervisor`'s persuasive summary and `record.md` are deliberately withheld):
+1. Read `{{ task_file }}`, complete candidate `.py`, `.j2`, and `knowledge_base/` files (plus `inherited_prompt_directories`), and `diff -ru` against `{{ baseline_path if (baseline_path is defined and baseline_path) else "parent" }}` (`inspected_candidate_files`).
+2. Run concrete Bash commands (`verification_commands_run`) confirming clean standalone load, `.j2` template rendering without undefined variables, and syntax/lint checks.
+3. Check historical invariants (`git log`, `decision_ledger.md`, `runtime/workflow_archive/`), prompt volume discipline (flag bloated full copies where Jinja template inheritance suffices, net prompt bloat without subtraction, or >900-char single-line walls), single-owner maintainability & dead-code removal (zero `_foo`, top-down order, ASCII docstrings, zero shims/copy-pasted helpers), minimal MCP surface, and optimization-task-agnosticism (`inference`, `design`, `Kaggle`).
+4. Record concrete defects in `code_and_prompt_defects` and submit `{{ step_tool }}`.

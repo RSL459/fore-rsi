@@ -16,13 +16,16 @@ operator reports relayed via the Coordinator.
 """
 
 import asyncio
+import hashlib
+import json
 import math
 from collections import deque
+from collections.abc import Sequence
 from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from forersi.reporting import BASELINE_ID
 from forersi.workflow_runtimes.base_agent import (
@@ -145,6 +148,8 @@ class ExperimentSubflow(ExperimenterPoolBase):
         self.consecutive_team_failures = 0
         self.consecutive_experiment_failures = 0
         self.consecutive_fast_bounces = 0
+        self.consecutive_positive_assessments = 0
+        self.calibration_history: list[dict[str, object]] = []
         self.last_low_utilization_alert_at = 0.0
         self.dispatch_requested = asyncio.Event()
         self.tracking_changed = asyncio.Event()
@@ -403,18 +408,57 @@ class ExperimentSubflow(ExperimenterPoolBase):
 
         rounded_gain = round(float(expected_gain_pct), 2)
         actor = member.get_full_name()
+        item = self.exploration_pool.get(clean_id)
+        frontier_sig = tuple(
+            (
+                str(row.get("condition") or ""),
+                str(row.get("metric") or ""),
+                row.get("best_value"),
+            )
+            for row in self.exploration_pool.comparison_catalog()
+        )
+        frontier_digest = hashlib.sha256(
+            json.dumps(frontier_sig, default=str, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()[:16]
+        dedupe_key = (
+            f"{item.submitted_workspace_fingerprint or item.code_workspace_path or ''}|"
+            f"{frontier_digest}"
+        )
         prior_gain = entry.hint.assessed_gain_pct
         prior_rationale = entry.hint.assessed_rationale
+        is_duplicate_assessment = (
+            entry.hint.assessed_dedupe_key == dedupe_key
+            and prior_gain is not None
+            and abs(prior_gain - rounded_gain) < 0.05
+        )
         entry.hint.assessed_gain_pct = rounded_gain
         entry.hint.assessed_rationale = clean_rationale
         entry.hint.assessed_by = member.agent_name
+        entry.hint.assessed_dedupe_key = dedupe_key
+        if rounded_gain > 0:
+            entry.hint.deferred = False
+            if not is_duplicate_assessment:
+                self.consecutive_positive_assessments += 1
+        else:
+            self.consecutive_positive_assessments = 0
         member.turn_assessed_ids.add(clean_id)
         member.record_turn_node_id(clean_id)
-        if prior_gain != rounded_gain or prior_rationale != clean_rationale:
+        if not is_duplicate_assessment and (
+            prior_gain != rounded_gain or prior_rationale != clean_rationale
+        ):
             sign = "+" if rounded_gain > 0 else ""
             self.exploration_pool.append_record(
                 clean_id,
                 f"\n**Pre-experiment assessment ({actor}):** {sign}{rounded_gain:g}% expected vs frontier — {clean_rationale}\n",
+            )
+        if (
+            self.consecutive_positive_assessments >= 5
+            and self.consecutive_positive_assessments % 5 == 0
+        ):
+            self.workflow.request_watchdog_review(
+                f"Experimenter triage recorded {self.consecutive_positive_assessments} consecutive "
+                "positive assessments with zero retirements, deferrals, or supersessions; audit "
+                "queue estimate calibration and pruning discipline."
             )
         self.workflow.save_checkpoint()
         self.workflow.request_report_refresh()
@@ -425,6 +469,7 @@ class ExperimentSubflow(ExperimenterPoolBase):
             and (w_entry := self.entries.get(cid)) is not None
             and w_entry.resume_pin is None
             and w_entry.hint.assessed_gain_pct is None
+            and not w_entry.hint.deferred
         ]
         return {
             "exploration_id": clean_id,
@@ -443,8 +488,9 @@ class ExperimentSubflow(ExperimenterPoolBase):
         *,
         retire: bool = True,
         resources_released: bool = True,
+        disposition: Literal["retire", "bounce", "defer", "supersede"] | None = None,
     ) -> dict[str, object]:
-        """Return or retire a queued, claimed, or pre-measurement crashed candidate cleanly."""
+        """Return, defer, supersede, or retire a queued or pre-measurement crashed candidate cleanly."""
         from forersi.workflow_runtimes.workspace_patches import reclaim_retired_workspaces
 
         if (stop_reason := self.workflow.task.stop_reason) is not None:
@@ -460,6 +506,9 @@ class ExperimentSubflow(ExperimenterPoolBase):
                 "Baseline #0 must be measured or reported via submit_experiment_report, not returned."
             )
 
+        effective_disposition = disposition or ("retire" if retire else "bounce")
+        effective_retire = effective_disposition in ("retire", "supersede")
+
         entry = self.entries.get(clean_id)
         if entry is None:
             raise ValueError(f"Exploration item {clean_id!r} is no longer in the experiment queue.")
@@ -471,13 +520,37 @@ class ExperimentSubflow(ExperimenterPoolBase):
             raise ValueError(
                 f"Item #{clean_id} is awaiting cleanup confirmation; call confirm_experiment_cleanup instead."
             )
+        if effective_disposition == "defer":
+            if not entry.is_team_waiting:
+                raise ValueError(
+                    f"Item #{clean_id} is in phase {entry.phase!r}; `disposition='defer'` applies only to unstarted queued items."
+                )
+            entry.hint.deferred = True
+            entry.hint.priority = "low"
+            entry.hint.assessed_rationale = clean_reason
+            entry.hint.assessed_by = member.agent_name
+            self.consecutive_positive_assessments = 0
+            member.turn_assessed_ids.add(clean_id)
+            self.exploration_pool.append_record(
+                clean_id,
+                f"\n**Deferred to back of experiment queue ({member.get_full_name()}):** {clean_reason}\n",
+            )
+            self.workflow.save_checkpoint()
+            self.workflow.request_report_refresh()
+            return {
+                "exploration_id": clean_id,
+                "disposition": "defer",
+                "deferred": True,
+                "reason": clean_reason,
+                "free_resources": list(free_units(self)),
+            }
         if entry.phase in ("launching", "running") and entry.owner is not member:
             holder = (
                 entry.owner.get_full_name() if entry.owner is not None else "another Experimenter"
             )
             raise ValueError(f"Item #{clean_id} is currently owned by {holder}.")
         if entry.phase == "running":
-            if retire:
+            if effective_retire:
                 raise ValueError(
                     f"Item #{clean_id} already started a process; use retire=False to fast-bounce a pre-measurement "
                     "crash back to its Explorer, or call submit_experiment_report to settle measured findings."
@@ -499,17 +572,21 @@ class ExperimentSubflow(ExperimenterPoolBase):
         # A rejected write must leave the lease, completion watcher and turn retryable.
         item = self.exploration_pool.get(clean_id)
         actor = member.get_full_name()
-        if retire:
-            stop_note = f"Retired from experiment queue by {actor}: {clean_reason}"
+        if effective_retire:
+            self.consecutive_positive_assessments = 0
+            label = (
+                "Superseded by stronger frontier"
+                if effective_disposition == "supersede"
+                else "Retired from experiment queue"
+            )
+            stop_note = f"{label} by {actor}: {clean_reason}"
             self.exploration_pool.update(
                 clean_id,
                 status="retired",
                 cleanup_pending=False,
-                experiment_summary=f"Retired from queue ({member.agent_name}): {clean_reason}"[
-                    :240
-                ],
+                experiment_summary=f"{label} ({member.agent_name}): {clean_reason}"[:240],
                 branch_stop_reason=stop_note,
-                record_entry=f"\n**Retired from experiment queue ({actor}):** {clean_reason}\n",
+                record_entry=f"\n**{label} ({actor}):** {clean_reason}\n",
             )
         else:
             self.exploration_pool.update(
@@ -539,7 +616,7 @@ class ExperimentSubflow(ExperimenterPoolBase):
         exploration = getattr(self.workflow, "exploration", None)
 
         entry.completion.cancel()
-        if retire:
+        if effective_retire:
             if exploration is not None:
                 if (
                     item.explorer_name
@@ -580,7 +657,8 @@ class ExperimentSubflow(ExperimenterPoolBase):
             exploration.wake_dispatcher()
         return {
             "exploration_id": clean_id,
-            "status": "retired" if retire else "returned_to_explorer",
+            "disposition": effective_disposition,
+            "status": "retired" if effective_retire else "returned_to_explorer",
             "free_resources": list(free_units(self)),
             "queued_count": len(self.unassigned_waiting_ids),
         }
@@ -1449,7 +1527,9 @@ class ExperimentSubflow(ExperimenterPoolBase):
             entry.leased_units or (entry.resume_pin is not None and entry.resume_pin.units)
         )
         running_warm_note = (
-            entry.running.note if entry.running is not None and entry.running.note else ""
+            entry.running.note
+            if entry.running is not None and entry.running.note
+            else entry.launch_note
         )
         if entry.running is not None:
             self.tracking_changed.set()
@@ -1544,6 +1624,13 @@ class ExperimentSubflow(ExperimenterPoolBase):
             status=status,
             branch_stop_reason=stop_reason,
         )
+        if entry.hint.assessed_gain_pct is not None and cleanup_evidence is None:
+            self.record_calibration_outcome(
+                exploration_item_id,
+                predicted_pct=entry.hint.assessed_gain_pct,
+                assessor=entry.hint.assessed_by,
+                measurements=report.measurements,
+            )
         if any(m.status != "failed" for m in report.measurements):
             self.consecutive_experiment_failures = 0
             self.consecutive_fast_bounces = 0
@@ -1719,6 +1806,50 @@ class ExperimentSubflow(ExperimenterPoolBase):
         raise ValueError(
             f"No resources are awaiting cleanup for exploration item {exploration_item_id}."
         )
+
+    def record_calibration_outcome(
+        self,
+        exploration_id: str,
+        *,
+        predicted_pct: float,
+        assessor: str | None,
+        measurements: Sequence[Any],
+    ) -> None:
+        """Record actual vs predicted gain (%) against `#0` baseline for rolling triage calibration."""
+        baseline_map: dict[tuple[str, str], float] = {}
+        with suppress(FileNotFoundError):
+            baseline_item = self.exploration_pool.get(BASELINE_ID)
+            for bm in baseline_item.measurements:
+                if bm.status == "valid" and bm.value is not None:
+                    baseline_map[(bm.condition, bm.metric)] = float(bm.value)
+        best_actual: float | None = None
+        for meas in measurements:
+            if meas.status not in ("valid", "reference") or meas.value is None:
+                continue
+            base_val = baseline_map.get((meas.condition, meas.metric))
+            if base_val is None or abs(base_val) <= 1e-12:
+                continue
+            delta = (
+                (float(meas.value) - base_val)
+                if meas.direction == "higher"
+                else (base_val - float(meas.value))
+            )
+            pct = (delta / abs(base_val)) * 100.0
+            if best_actual is None or pct > best_actual:
+                best_actual = pct
+        actual_rounded = round(best_actual, 2) if best_actual is not None else None
+        row: dict[str, object] = {
+            "exploration_id": exploration_id,
+            "predicted_pct": round(predicted_pct, 2),
+            "actual_vs_baseline_pct": actual_rounded,
+            "error_pct": (
+                round(predicted_pct - actual_rounded, 2) if actual_rounded is not None else None
+            ),
+            "assessor": assessor or "experimenter",
+        }
+        self.calibration_history.append(row)
+        if len(self.calibration_history) > 12:
+            self.calibration_history = self.calibration_history[-12:]
 
     def stop_pending_experiments(self, reason: str) -> None:
         """Cancel unstarted `queued_for_experiment` items and flag active background runs on task stop."""

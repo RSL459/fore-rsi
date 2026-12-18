@@ -6,7 +6,7 @@
 Executed remotely over `ssh -T` via `remote_mirror.remote_python_shell_command` using only the
 Python standard library (compatible down to system Python 3.8+) so remote hosts need no open ports,
 background daemons, or matched virtualenv imports on `sys.path`. Keeping this responder in a
-standalone typed `.py` module ensures Ruff, multi-OS `ty`, and `craft_audit` validate every line.
+standalone typed `.py` module ensures Ruff, multi-OS `ty`, and repo hygiene checks validate every line.
 """
 
 from __future__ import annotations
@@ -84,7 +84,7 @@ EXCLUDED_DIRECTORY_NAMES: frozenset[str] = frozenset(
         ".chart_cache",
         "scratch",
         "browser_sandbox",
-        "pending_audit_baseline",
+        "staging",
         "portable_workflow",
         "portable_active_workflow",
         "ephemeral_subagents",
@@ -737,17 +737,13 @@ def locate_remote_codex_rollout(thread_id: str, search_homes: Sequence[Path]) ->
         if sessions_root.is_dir():
             with suppress(OSError):
                 candidates.extend(
-                    (home_index, match)
-                    for match in sessions_root.rglob(pattern)
-                    if match.is_file()
+                    (home_index, match) for match in sessions_root.rglob(pattern) if match.is_file()
                 )
         archived_root = home_directory / "archived_sessions"
         if archived_root.is_dir():
             with suppress(OSError):
                 candidates.extend(
-                    (home_index, match)
-                    for match in archived_root.glob(pattern)
-                    if match.is_file()
+                    (home_index, match) for match in archived_root.glob(pattern) if match.is_file()
                 )
     if not candidates:
         return None

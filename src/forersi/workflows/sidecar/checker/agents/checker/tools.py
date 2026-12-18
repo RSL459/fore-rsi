@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from forersi.reporting import BASELINE_ID
 from forersi.workflow_runtimes.exploration_pool import ExplorationItem, ExplorationPool
+from forersi.workflow_runtimes.session_monitor import filter_non_report_primary_paths
 from forersi.workflow_runtimes.task import TaskRevision
 from forersi.workflow_runtimes.types import RequiredText
 from forersi.workflow_runtimes.workspace_provisioning import (
@@ -63,7 +64,6 @@ class PublicationCandidateSpec(BaseModel):
     is_finish: bool = False
     is_baseline: bool = False
     conclusion: str = ""
-    probe_summary: str | None = None
 
 
 class PublicationVerdict(BaseModel):
@@ -100,6 +100,25 @@ class PublicationVerdict(BaseModel):
             "(truncated workload, wrong condition/dataset, leaked target, or broken parity) and must "
             "be downgraded to `status='failed'`."
         ),
+    )
+    independent_reconstruction: str = Field(
+        default="",
+        description="Independent reconstruction from raw diffs and logs of what changed and why it works.",
+    )
+    adversarial_probe_attempted: str = Field(
+        default="",
+        description="Concrete boundary, parity, or failure probe attempted to challenge the candidate.",
+    )
+    inspected_primary_paths: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Underlying candidate/parent source files, `workspace.patch`, `shared/` scripts, or raw "
+            "`artifacts/` outputs inspected directly (never `record.md` or `experiment_report.md` alone)."
+        ),
+    )
+    followup_notes: list[str] = Field(
+        default_factory=list,
+        description="Optional non-blocking improvements permitted alongside `approved=True`.",
     )
     reason: RequiredText = Field(
         description=(
@@ -179,6 +198,15 @@ def validate_publication_check(
             raise ToolError(
                 f"Cannot set `invalidate_measurements=True` when approving exploration #{cid}."
             )
+        cleaned_primary_paths = [
+            path.strip() for path in verdict.inspected_primary_paths if path and path.strip()
+        ]
+        if cleaned_primary_paths and not filter_non_report_primary_paths(cleaned_primary_paths):
+            raise ToolError(
+                f"Exploration #{cid} `inspected_primary_paths` lists only derived summary reports "
+                "(`record.md`, `experiment_report.md`, `report.md`, or `frontier_brief.md`); "
+                "inspect underlying source files, `shared/` scripts, or raw `artifacts/` directly."
+            )
 
         item: ExplorationItem = target_pool.get(cid)
         raw_adopted = (
@@ -246,6 +274,7 @@ def validate_publication_check(
                 update={
                     "exploration_item_id": cid,
                     "adopted_conditions": clean_adopted,
+                    "inspected_primary_paths": cleaned_primary_paths,
                 }
             )
         )
@@ -305,6 +334,9 @@ def commit_publication_check(
             "made_progress": verdict.made_progress,
             "adopted_conditions": adopted,
             "invalidate_measurements": verdict.invalidate_measurements,
+            "independent_reconstruction": verdict.independent_reconstruction,
+            "adversarial_probe_attempted": verdict.adversarial_probe_attempted,
+            "followup_notes": [n.strip() for n in verdict.followup_notes if n and n.strip()],
             "reason": verdict.reason,
         }
     return results_by_id, submission.stop_confirmation

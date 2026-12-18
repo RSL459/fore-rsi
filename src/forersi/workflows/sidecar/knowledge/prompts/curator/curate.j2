@@ -20,6 +20,8 @@ Curation pool:
 {% endfor %}{% else %}- `(empty; initialize #0 via {{ create_tool }})`
 {% endif %}
 {% if not pool_items %}
+{% include "principles/core_principles.j2" %}
+
 Re-anchor bootstrap on zero-human-babysitting research leverage, primary-source verification, and clean subtractive prose as you initialize `#0` and open your first curation batch:
 1. Read `{{ task_file }}`, any `--reference` raw `artifacts/`, `lineage.sqlite3`, candidate workspaces/patches, and existing `knowledge_base/` files (never trusting `--reference` `report.md` or `record.md` claims without checking underlying code/artifacts), plus any target formal workflow `knowledge_base/` named in the task to inventory existing coverage, redundancies, and missing mechanisms.
 2. Call `{{ create_tool }}(name=..., description=..., parent_exploration_ids=[], source_knowledge=...)`, passing `source_knowledge` when curating or promoting into an existing workflow/repository `knowledge_base/` (such as `'task-inference'`, `'task-default'`, or an explicit directory path), or omitting `source_knowledge` for a brand-new knowledge tree.

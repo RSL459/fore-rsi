@@ -254,7 +254,6 @@ class BaseAgent:
 
     role_name: ClassVar[str]
     step_models: ClassVar[tuple[type[BaseModel], ...]] = ()
-    full_filesystem_access: ClassVar[bool] = False
     TURN_WAIT_LOG_INTERVAL_SECONDS: ClassVar[float] = 300.0
     TRANSIENT_TURN_RETRY_LIMIT: ClassVar[int] = 4
     MAX_TRANSIENT_BACKOFF_SECONDS: ClassVar[float] = 45.0
@@ -279,6 +278,8 @@ class BaseAgent:
         self.model_verified = False
         self.state = AgentState.READY
         self.active_step_name: str | None = None
+        self.last_observed_prompt_tokens: int = 0
+        self.compaction_detected_since_last_step: bool = False
         self.last_unexpected_tool_error: str | None = None
         self.inbox: list[InboxMessage] = workgroup.pop_saved_inbox(
             agent_name,
@@ -318,7 +319,6 @@ class BaseAgent:
             agent_name=agent_name,
             tool_mcp_host=workflow.tool_mcp_host,
             tools=self.core_observed_tools,
-            full_filesystem_access=self.full_filesystem_access,
             extra_directories=self.extra_accessible_directories(),
         )
         self.sync_extra_role_tools(workflow.extra_role_tools(self), initial=True)
@@ -601,12 +601,9 @@ class BaseAgent:
                         calls.outcome = "submitted"
                         self.model_verified = True
                         target_idle = self.idle_state
-                        if (
-                            not self.base_workflow.shutting_down
-                            and (
-                                self.agent_runtime.has_pending_prompt
-                                or not await self.agent_runtime.is_healthy()
-                            )
+                        if not self.base_workflow.shutting_down and (
+                            self.agent_runtime.has_pending_prompt
+                            or not await self.agent_runtime.is_healthy()
                         ):
                             with suppress(*TURN_RUNTIME_EXCEPTIONS):
                                 if await self.agent_runtime.reconnect(
@@ -794,7 +791,8 @@ class BaseAgent:
             if await self.agent_runtime.is_healthy():
                 # A late start may have already completed during backoff. Read its result once.
                 return attempt, isinstance(error, PromptStartTimeout) and (
-                    self.agent_runtime.last_prompt_accepted or self.agent_runtime.failure is not None
+                    self.agent_runtime.last_prompt_accepted
+                    or self.agent_runtime.failure is not None
                 )
             logger.info(
                 "{} control channel disconnected; restarting member runtime",
@@ -820,8 +818,37 @@ class BaseAgent:
             if not reconnected:
                 await self.set_state(AgentState.FAILED)
                 raise typed_error from error
+            self.compaction_detected_since_last_step = True
             self.state = AgentState.READY
             return attempt, False
+
+    def observe_turn_prompt_tokens(self, current_prompt_tokens: int) -> bool:
+        """Detect harness-agnostic context compaction when per-turn prompt tokens drop sharply.
+
+        Returns `True` and arms `compaction_detected_since_last_step` whenever `last_observed_prompt_tokens`
+        was at least 60,000 and `current_prompt_tokens` drops below 65% of that watermark.
+        """
+        if current_prompt_tokens <= 0:
+            return False
+        prior = self.last_observed_prompt_tokens
+        compacted = prior >= 60_000 and current_prompt_tokens < int(prior * 0.65)
+        self.last_observed_prompt_tokens = current_prompt_tokens
+        if compacted:
+            self.compaction_detected_since_last_step = True
+            logger.info(
+                "Detected likely context compaction on {} ({} -> {} prompt tokens); "
+                "re-anchoring state card on next step.",
+                self.get_full_name(),
+                prior,
+                current_prompt_tokens,
+            )
+        return compacted
+
+    def consume_compaction_notice(self) -> bool:
+        """Return whether compaction or reconnect occurred since the previous step and clear the flag."""
+        was_compacted = self.compaction_detected_since_last_step
+        self.compaction_detected_since_last_step = False
+        return was_compacted
 
     async def send_message(
         self,
@@ -868,18 +895,22 @@ class BaseAgent:
             self.agent_runtime.reset_step_completion()
         if expected_tool_calls is not None:
             attempt_number = 1
+            preserved_tools: set[str] = set()
             if (
                 previous_step_tool_calls is not None
                 and previous_step_tool_calls.expected == expected_tool_calls
             ):
                 if previous_step_tool_calls.outcome == "not_submitted":
                     attempt_number = previous_step_tool_calls.attempt_number + 1
+                    preserved_tools = set(previous_step_tool_calls.successful_tools)
                 elif previous_step_tool_calls.outcome == "interrupted":
                     attempt_number = previous_step_tool_calls.attempt_number
+                    preserved_tools = set(previous_step_tool_calls.successful_tools)
             self.step_tool_calls = StepToolCalls(
                 expected_tool_calls,
                 attempt_number,
                 completion_check=completion_check,
+                successful_tools=preserved_tools,
             )
         elif (
             mode == "queue"
@@ -889,8 +920,10 @@ class BaseAgent:
             self.step_tool_calls = None
 
         pending = self.take_inbox() if mode == "queue" else []
+        previous_prompt_accepted = self.agent_runtime.last_prompt_accepted
         if mode == "queue":
             self.last_dispatched_inbox = pending
+            self.agent_runtime.last_prompt_accepted = False
         try:
             if pending:
                 now = datetime.now(UTC).astimezone().isoformat(sep=" ", timespec="seconds")
@@ -904,6 +937,7 @@ class BaseAgent:
             self.step_tool_calls = previous_step_tool_calls
             if mode == "queue":
                 self.last_dispatched_inbox = []
+                self.agent_runtime.last_prompt_accepted = previous_prompt_accepted
             self.inbox[:0] = pending
             raise
 
@@ -959,9 +993,7 @@ class BaseAgent:
         calls = self.active_step_calls
         if calls is None or tool_name not in calls.expected.tools:
             raise ToolError(f"The current step is not requesting {tool_name}.")
-        if not allow_multiple and (
-            tool_name in calls.successful_tools or calls.has_expected_tool_calls()
-        ):
+        if not allow_multiple and (tool_name in calls.successful_tools or calls.is_step_complete()):
             raise ToolError("The submission for this step has already been accepted.")
 
     # ------------------------------------------------------------------
@@ -1004,6 +1036,8 @@ class BaseAgent:
         reset = await self.agent_runtime.reset_conversation()
         self.collect_undelivered_messages()
         if reset:
+            self.last_observed_prompt_tokens = 0
+            self.compaction_detected_since_last_step = False
             self.base_workflow.publish_agent_states()
         return reset
 

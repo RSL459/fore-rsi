@@ -4,12 +4,12 @@
 """Coordinator role package for `SidecarCheckerWorkflow`."""
 
 from .agent import CoordinatorAgent
-from .tools import resume_workflow, steer_verifier, stop_workflow, submit_task
+from .tools import resume_workflow, steer_checker, stop_workflow, submit_task
 
 __all__ = [
     "CoordinatorAgent",
     "resume_workflow",
-    "steer_verifier",
+    "steer_checker",
     "stop_workflow",
     "submit_task",
 ]

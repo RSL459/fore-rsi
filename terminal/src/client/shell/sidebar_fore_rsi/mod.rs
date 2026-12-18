@@ -1459,8 +1459,8 @@ fn workflow_member_sort_key(member_name: Option<&str>) -> (u8, u64, &str) {
     };
     let role_rank = match prefix {
         "coordinator" => 0,
-        "supervisor" | "watchdog" | "auditor" => 1,
-        "designer" | "explorer" | "curator" | "verifier" => 2,
+        "supervisor" | "maintainer" | "watchdog" | "auditor" => 1,
+        "explorer" | "curator" => 2,
         "checker" => 3,
         "experimenter" => 4,
         _ => 5,

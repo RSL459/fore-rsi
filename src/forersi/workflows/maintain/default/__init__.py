@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the ForeRSI project
 
-"""Built-in `forersi-maintain` workflow package for repository maintenance and four-pass PR review."""
+"""Built-in `forersi-maintain` workflow package for adaptive repository maintenance and blind PR review."""
 
 from __future__ import annotations
 

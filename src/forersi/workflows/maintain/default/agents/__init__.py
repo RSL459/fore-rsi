@@ -4,39 +4,27 @@
 """Role exports for `ForersiMaintainWorkflow`."""
 
 from .checker import (
+    BlindTechnicalReview,
     CheckerAgent,
     MaintenanceCheckDecision,
-    Pass1FunctionalReview,
-    Pass2ArchitectureAndAgnosticismReview,
-    Pass3CraftUiAndDocsReview,
 )
 from .coordinator import CoordinatorAgent
 from .maintainer import (
-    BlankSlateDesignPlan,
-    CraftAndSymmetrySelfAudit,
-    HistoryAndImpactAudit,
     MaintainerAgent,
     MaintenanceAction,
-    MaintenanceDeepIssueExcavation,
     MaintenanceTurnDecision,
-    WorktreeImplementationReport,
-    WorktreeVerificationReport,
+    ScopeAndDesignPlan,
+    WorktreeExecutionAndAudit,
 )
 
 __all__ = [
-    "BlankSlateDesignPlan",
+    "BlindTechnicalReview",
     "CheckerAgent",
     "CoordinatorAgent",
-    "CraftAndSymmetrySelfAudit",
-    "HistoryAndImpactAudit",
     "MaintainerAgent",
     "MaintenanceAction",
     "MaintenanceCheckDecision",
-    "MaintenanceDeepIssueExcavation",
     "MaintenanceTurnDecision",
-    "Pass1FunctionalReview",
-    "Pass2ArchitectureAndAgnosticismReview",
-    "Pass3CraftUiAndDocsReview",
-    "WorktreeImplementationReport",
-    "WorktreeVerificationReport",
+    "ScopeAndDesignPlan",
+    "WorktreeExecutionAndAudit",
 ]

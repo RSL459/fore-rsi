@@ -11,7 +11,7 @@ from forersi.config import AgentConfig
 from forersi.workflow_runtimes.task_pool_workflow import BaseCoordinatorAgent
 from forersi.workflow_runtimes.workgroup import Workgroup
 
-from .tools import resume_workflow, steer_verifier, stop_workflow, submit_task
+from .tools import resume_workflow, steer_checker, stop_workflow, submit_task
 
 if TYPE_CHECKING:
     from ...workflow import SidecarCheckerWorkflow
@@ -36,5 +36,5 @@ class CoordinatorAgent(BaseCoordinatorAgent):
             workgroup,
             agent_config,
             workflow=workflow,
-            coordinator_tools=(submit_task, steer_verifier, resume_workflow, stop_workflow),
+            coordinator_tools=(submit_task, steer_checker, resume_workflow, stop_workflow),
         )

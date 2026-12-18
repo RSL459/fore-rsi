@@ -139,7 +139,6 @@ class AntigravityAgentRuntime(AgentRuntime):
         agent_name: str,
         tool_mcp_host: ToolMcpHost,
         tools: Sequence[AgentTool] = (),
-        full_filesystem_access: bool = False,
         extra_directories: Sequence[Path] = (),
     ) -> None:
         """Mount `/status` and `/turn` routes on `self.tool_mcp` and initialize turn state."""
@@ -150,7 +149,6 @@ class AntigravityAgentRuntime(AgentRuntime):
             agent_name=agent_name,
             tool_mcp_host=tool_mcp_host,
             tools=tools,
-            full_filesystem_access=full_filesystem_access,
             extra_directories=extra_directories,
         )
         self.tool_mcp.custom_route("/status", methods=["POST"])(self.on_status_event)
@@ -2176,11 +2174,9 @@ class AntigravityAgentRuntime(AgentRuntime):
         model: str | None = None,
         effort: ReasoningEffort | None = None,
         timeout_seconds: float | None = DEFAULT_EPHEMERAL_TIMEOUT_SECONDS,
-        full_filesystem_access: bool = False,
         extra_directories: Sequence[Path] = (),
     ) -> EphemeralSubagentResult:
         """Execute `agy --print --output-format json` and clean up transient host conversations."""
-        _ = full_filesystem_access
         model_args = resolve_agy_model_args(model, effort)
         resolved_model = (
             model_args[model_args.index("--model") + 1] if "--model" in model_args else model

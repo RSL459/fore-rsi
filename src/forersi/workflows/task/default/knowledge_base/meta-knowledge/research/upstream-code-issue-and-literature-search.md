@@ -43,7 +43,7 @@ gh pr diff <number> --repo <org>/<repo>
 3. Trace primary literature and independent reproductions when designing algorithmic or systems changes:
    - Search [arXiv](https://arxiv.org/search/advanced) (`cs.DC`, `cs.PF`, `cs.AR`, `cs.LG`), [DBLP](https://dblp.org/), and [Semantic Scholar](https://www.semanticscholar.org/) citation graphs to find foundational mechanisms, subsequent improvements, and contrary reevaluations.
    - Read [OpenReview](https://openreview.net/) public reviews and author responses alongside linked GitHub implementations and conference artifact supplements (`MLSys`, `OSDI`, `SOSP`, `ASPLOS`, `ISCA`, `PPoPP`, `SC`, `NeurIPS`, `ICML`, `ICLR`) to check exact baselines, ablations, and hardware prerequisites.
-4. Reconcile external findings with the live target system before proposing edits: check tensor shapes, precision, runtime versions, and call-graph ownership, and distill verified non-obvious mechanisms or constraints into `<session>/knowledge_base/knowledge/` with pinned commit or paper citations so sibling workgroups do not repeat the same search.
+4. Reconcile external findings with the live target system before proposing edits: check tensor shapes, precision, runtime versions, and call-graph ownership, and record verified non-obvious mechanisms or constraints in `shared/target_profile.md` or your node `record.md` with pinned commit or paper citations (and share urgent findings via team messages) so sibling workgroups do not repeat the same search while Watchdog curates formal `<session>/knowledge_base/` entries.
 
 ## Boundaries and Exceptions
 

@@ -89,7 +89,7 @@ async def run_new_workflow(config: Config, terminal: TuiRunner, arguments: Seque
   - `docs/cli.md` / `docs/cli_zh.md`：命令语法、参数、退出码与会话目录速查。
   - `docs/workflows.md` / `docs/workflows_zh.md`：运行时架构、内置工作流机制与自定义 Python 工作流 SDK 指南。
   - `tasks/*.md`：以清爽易读的自然语言写明具体任务的目标、评测标准、资源与时间预算、团队规模及启动评测命令，不复述系统默认值、内部 JSON 字段名、底层 MCP 工具/阶段名、语言样板话或内置提示词已执行的通用规则。
-  - `CONTRIBUTING.md` 与 `docs/code-style.md`（及对应 `_zh.md`）：本地开发流程、验证方法与代码文档规范。
+  - `CONTRIBUTING.md`、`docs/code-style.md` 与 `docs/code-review.md`（及对应 `_zh.md`）：本地开发流程、验证方法、代码文档规范及自我审查与 PR 评审规范。
 - 表达直白精简：先给最短可执行路径和明确结果，不生造数字口号、内部简称或学术包装词。同一事实只在唯一归属页面写一次，其余位置用链接指向；修改旧段落时先做减法，拆掉长从句与多层括号。
 - 清晰分离常驻职责与单步指令：角色提示词中，`system.j2` 仅保留常驻职责边界、目录结构与核心状态契约；每轮 `<step>.j2` 只交代当轮现场状态、提交格式与两三句平实的决策原则。通用范式与硬约束边界归 `prompts/`（只划边界与优化动力，不点名具体案例，也不把单个案例换成泛化同义词菜单跨文件复述，写出后放到完全无关的任务领域仍须一字不改自然成立），领域生态导航与配套工具脚本归对应 `knowledge_base/`，确定性契约归工作流 Python 代码。
 - 排版清爽，不使用加粗：用标题、短段落、列表、代码块与表格组织层次，不在 Markdown 正文或列表中使用粗体。

@@ -1,28 +1,20 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the ForeRSI project
 
-"""Four-pass full-module blind `CheckerAgent` for `ForersiMaintainWorkflow`."""
+"""Layer-3 blind `CheckerAgent` (pre-edit challenge + 2-pass blind review) exports."""
 
 from .agent import CheckerAgent
 from .tools import (
+    BlindTechnicalReview,
     MaintenanceCheckDecision,
-    Pass1FunctionalReview,
-    Pass2ArchitectureAndAgnosticismReview,
-    Pass3CraftUiAndDocsReview,
+    validate_blind_technical_review,
     validate_maintenance_check,
-    validate_pass1_functional_review,
-    validate_pass2_architecture_review,
-    validate_pass3_craft_and_docs_review,
 )
 
 __all__ = [
+    "BlindTechnicalReview",
     "CheckerAgent",
     "MaintenanceCheckDecision",
-    "Pass1FunctionalReview",
-    "Pass2ArchitectureAndAgnosticismReview",
-    "Pass3CraftUiAndDocsReview",
+    "validate_blind_technical_review",
     "validate_maintenance_check",
-    "validate_pass1_functional_review",
-    "validate_pass2_architecture_review",
-    "validate_pass3_craft_and_docs_review",
 ]

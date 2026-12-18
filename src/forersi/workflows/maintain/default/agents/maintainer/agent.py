@@ -1,45 +1,40 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the ForeRSI project
 
-"""`MaintainerAgent` executing the multi-step ForeRSI repository maintenance and PR review state machine."""
+"""`MaintainerAgent` executing the adaptive 3-stage ForeRSI maintenance and PR review flow."""
 
 from __future__ import annotations
 
+import json
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from forersi.agent_runtimes.tool_mcp import register_agent_tool
 from forersi.config import AgentConfig
+from forersi.utils.paths import write_private_text
 from forersi.utils.prompt_renderer import merge_prompts
 from forersi.workflow_runtimes.base_agent import BaseAgent
 from forersi.workflow_runtimes.task import TaskRevision
 from forersi.workflow_runtimes.task_pool_workflow import (
     coordinator_transcript_paths,
+    decision_ledger_file_path,
     operator_intent_digest,
     operator_intent_file_path,
 )
 from forersi.workflow_runtimes.watchdog_reports import WatchdogReports
 from forersi.workflow_runtimes.workgroup import Workgroup
+from forersi.workflows.principles import resolve_principle_paths
 
 from .tools import (
-    BlankSlateDesignPlan,
-    CraftAndSymmetrySelfAudit,
-    HistoryAndImpactAudit,
-    MaintenanceDeepIssueExcavation,
     MaintenanceTurnDecision,
-    ModuleArchitectureSelfAudit,
-    WorktreeImplementationReport,
-    WorktreeVerificationReport,
+    ScopeAndDesignPlan,
+    WorktreeExecutionAndAudit,
     commit_maintenance_turn,
     create_maintenance_candidate,
     resolve_active_maintainer_worktree,
-    validate_blank_slate_plan,
-    validate_craft_and_symmetry_self_audit,
-    validate_history_and_impact_audit,
-    validate_maintenance_deep_issue_excavation,
-    validate_module_architecture_self_audit,
-    validate_worktree_implementation_report,
-    validate_worktree_verification_report,
+    validate_scope_and_design_plan,
+    validate_worktree_execution_and_audit,
 )
 
 if TYPE_CHECKING:
@@ -47,44 +42,34 @@ if TYPE_CHECKING:
 
 __all__ = ["MaintainerAgent"]
 
+type PreEditChallengeRunner = Callable[
+    [ScopeAndDesignPlan, Path],
+    Awaitable[str | None],
+]
+
 
 class MaintainerAgent(BaseAgent):
     """Primary Layer-3 maintainer consolidating discoveries into blank-slate code or reviewing PRs.
 
-    Multi-step state machine per cycle:
-        Step 1 `maintainer/audit_history.j2`
-            --> `ask(HistoryAndImpactAudit)` (`git log -S/-L`, `--reference` transcripts, symmetric paths)
-            +-- ANY defect / `review_pr` / `Checker` or operator correction detected:
-                  --> Step 2 `maintainer/excavate_deeper_issues.j2`
-                      --> `ask(MaintenanceDeepIssueExcavation)` (sweep initial drafts, sibling modules & deeper root causes)
-        Step 3 `maintainer/plan_design.j2`
-            --> `ask(BlankSlateDesignPlan)` (3-route comparison, protected invariants, directory & deletion plan)
+    Adaptive 3-stage state machine per cycle:
+        Stage 1 `maintainer/scope_and_design.j2`
+            --> `ask(ScopeAndDesignPlan)` (archaeology, canary sweep, scope, 3-route design)
+            +-- `major_structural` edit (non-`review_pr`):
+                  --> brief fresh cross-family `Checker` Socratic challenge (file paths only)
         [when `requires_new_worktree_execution=True`]
-            --> Step 4 `maintainer/implement_worktree.j2`
-                --> `create_maintenance_candidate` (isolated Git worktree) + edit/delete or check out PR
-                --> `ask(WorktreeImplementationReport)`
-            --> Step 5 `maintainer/audit_module_architecture.j2`
-                --> full-module reading, repo-wide dead-code/retired-concept subtraction, single-owner
-                    decomposition, top-down ordering, and ASCII docstring audit (`ask(ModuleArchitectureSelfAudit)`)
-            --> Step 6 `maintainer/audit_craft_and_symmetry.j2`
-                --> deterministic `craft_audit` check + 3-OS/4-harness symmetry, task-agnosticism, UI & bilingual docs
-                --> `ask(CraftAndSymmetrySelfAudit)` (fix any hit in place before running test suites)
-            --> Step 7 `maintainer/execute_worktree.j2`
-                --> run full local checks (`cargo`, `pre-commit`, `twine`, `verify_e2e.py`)
-                --> `ask(WorktreeVerificationReport)` (enforces local green checks, build-dir cleanup & PR authorization)
-        Step 8 `maintainer/decide_turn.j2`
-            --> `ask(MaintenanceTurnDecision)` (`continue_iteration` / `retire_candidate` / `promote_candidate` / `finish`)
+            --> Stage 2 `maintainer/execute_and_audit.j2`
+                --> `create_maintenance_candidate` + blank-slate edit/delete + full-module
+                    subtraction + `scripts/verify_local.py`
+                --> `ask(WorktreeExecutionAndAudit)`
+        Stage 3 `maintainer/decide_turn.j2`
+            --> `ask(MaintenanceTurnDecision)` (`continue_iteration` / `retire_candidate` /
+                                                `promote_candidate` / `finish`)
     """
 
     role_name = "Maintainer"
     step_models = (
-        HistoryAndImpactAudit,
-        MaintenanceDeepIssueExcavation,
-        BlankSlateDesignPlan,
-        WorktreeImplementationReport,
-        ModuleArchitectureSelfAudit,
-        CraftAndSymmetrySelfAudit,
-        WorktreeVerificationReport,
+        ScopeAndDesignPlan,
+        WorktreeExecutionAndAudit,
         MaintenanceTurnDecision,
     )
 
@@ -96,19 +81,14 @@ class MaintainerAgent(BaseAgent):
         *,
         workflow: ForersiMaintainWorkflow,
     ) -> None:
-        """Bind worktree candidate creation and multi-step submission models."""
+        """Bind worktree candidate creation and 3-stage submission models."""
         self.workflow = workflow
         self.reports = WatchdogReports(workflow.session_directory)
         self.review_number = workflow.checkpoint.review_number
         self.review_path: Path | None = None
         self.active_candidate_id: str | None = workflow.checkpoint.active_candidate_id
-        self.current_audit: HistoryAndImpactAudit | None = None
-        self.current_excavation: MaintenanceDeepIssueExcavation | None = None
-        self.current_plan: BlankSlateDesignPlan | None = None
-        self.current_implementation: WorktreeImplementationReport | None = None
-        self.current_architecture_audit: ModuleArchitectureSelfAudit | None = None
-        self.current_craft_audit: CraftAndSymmetrySelfAudit | None = None
-        self.current_verification: WorktreeVerificationReport | None = None
+        self.current_plan: ScopeAndDesignPlan | None = None
+        self.current_execution: WorktreeExecutionAndAudit | None = None
         tools = [register_agent_tool(create_maintenance_candidate, maintainer=self)]
         super().__init__(agent_name, workgroup, agent_config, workflow=workflow, tools=tools)
         self.system_prompt = merge_prompts(
@@ -132,8 +112,9 @@ class MaintainerAgent(BaseAgent):
         *,
         wake_reasons: tuple[str, ...],
         feedback: str | None = None,
+        pre_edit_challenge: PreEditChallengeRunner | None = None,
     ) -> MaintenanceTurnDecision:
-        """Execute all sequential steps of one repository consolidation or PR review cycle."""
+        """Execute Stage 1 (plan + optional Socratic challenge), Stage 2 (execute/verify), Stage 3 (settle)."""
         intent_path = operator_intent_file_path(self.workflow.session_directory)
         intent_digest = operator_intent_digest(intent_path)
         started_steering_revision = int(self.workflow.checkpoint.steering_revision)
@@ -151,16 +132,30 @@ class MaintainerAgent(BaseAgent):
         )
         self.review_number = cycle.review_number
         self.review_path = cycle.review_path
-        self.current_audit = None
-        self.current_excavation = None
         self.current_plan = None
-        self.current_implementation = None
-        self.current_architecture_audit = None
-        self.current_craft_audit = None
-        self.current_verification = None
+        self.current_execution = None
 
         await self.workflow.ensure_fresh_report()
-        base_context: dict[str, object] = {
+        repository_root = Path(
+            self.workflow.checkpoint.repository_root or str(Path.cwd())
+        ).resolve()
+        principle_paths = [
+            str(path)
+            for path in resolve_principle_paths(
+                ("code_style", "code_review", "decisions", "ui_copy"),
+                repository_root=repository_root,
+            )
+        ]
+        decision_ledger_path = decision_ledger_file_path(self.workflow.session_directory)
+        graduation_paths = [
+            str(grad_path)
+            for ref in self.workflow.reference_sessions
+            for candidate_name in ("upstream_graduation.md", "decision_ledger.md")
+            if (grad_path := (ref.directory / "shared" / candidate_name)).is_file()
+        ]
+        if decision_ledger_path.is_file():
+            graduation_paths.append(str(decision_ledger_path))
+        stage1_context: dict[str, object] = {
             "revision": revision.revision_number,
             "task_file": revision.revision_file_path.resolve(),
             "operator_intent_path": intent_path,
@@ -170,192 +165,109 @@ class MaintainerAgent(BaseAgent):
             ),
             "wake_reasons": wake_reasons,
             "feedback": feedback,
-            "repository_root": self.workflow.checkpoint.repository_root or str(Path.cwd()),
+            "repository_root": str(repository_root),
             "allow_remote_pr_actions": self.workflow.checkpoint.allow_remote_pr_actions,
             "pool_items": self.workflow.exploration_pool.list(),
             "workspaces_directory": self.workflow.workspaces_directory,
             "review_path": self.review_path,
             "reference_sessions": self.workflow.reference_sessions,
+            "graduation_paths": graduation_paths,
+            "principle_paths": principle_paths,
             "stop_conditions": tuple(revision.task_submission.constraints.stop_conditions),
             "create_tool": create_maintenance_candidate.__name__,
         }
 
-        def sync_restored_candidate(
-            item: WorktreeImplementationReport | WorktreeVerificationReport,
-        ) -> None:
+        def sync_restored_candidate(item: WorktreeExecutionAndAudit) -> None:
             self.active_candidate_id = item.candidate_id
 
         try:
-            self.workflow.checkpoint.current_stage = "history_and_impact"
-            audit = await cycle.run_step(
-                "audit",
-                HistoryAndImpactAudit,
-                template="maintainer/audit_history.j2",
-                context={**base_context, "step_tool": HistoryAndImpactAudit.tool_name},
-                step="audit_history_and_impact",
-                validate=lambda item: validate_history_and_impact_audit(self, item),
-                retry_prompt=(
-                    f"Complete historical and symmetric-path audit and submit `{HistoryAndImpactAudit.tool_name}`."
-                ),
-            )
-            self.current_audit = audit
-
-            if bool(
-                (feedback and feedback.strip())
-                or "operator_steering" in wake_reasons
-                or audit.initial_issues_found
-                or audit.mode in ("audit", "review_pr")
-            ):
-                self.workflow.checkpoint.current_stage = "deep_issue_excavation"
-                self.current_excavation = await cycle.run_step(
-                    "excavation",
-                    MaintenanceDeepIssueExcavation,
-                    template="maintainer/excavate_deeper_issues.j2",
-                    context={
-                        **base_context,
-                        "audit": audit.model_dump(),
-                        "step_tool": MaintenanceDeepIssueExcavation.tool_name,
-                    },
-                    step="excavate_earlier_and_deeper_issues",
-                    validate=lambda item: validate_maintenance_deep_issue_excavation(self, item),
-                    retry_prompt=(
-                        f"Audit initial drafts and untouched sibling modules for deeper missed issues and submit `{MaintenanceDeepIssueExcavation.tool_name}`."
-                    ),
-                )
-
-            excavation_dump = (
-                self.current_excavation.model_dump()
-                if self.current_excavation is not None
-                else None
-            )
-
-            self.workflow.checkpoint.current_stage = "blank_slate_plan"
+            self.workflow.checkpoint.current_stage = "scope_and_design"
             plan = await cycle.run_step(
                 "plan",
-                BlankSlateDesignPlan,
-                template="maintainer/plan_design.j2",
-                context={
-                    **base_context,
-                    "pool_items": self.workflow.exploration_pool.list(),
-                    "audit": audit.model_dump(),
-                    "excavation": excavation_dump,
-                    "step_tool": BlankSlateDesignPlan.tool_name,
-                },
-                step="plan_blank_slate_design",
-                validate=lambda item: validate_blank_slate_plan(self, item),
+                ScopeAndDesignPlan,
+                template="maintainer/scope_and_design.j2",
+                context={**stage1_context, "step_tool": ScopeAndDesignPlan.tool_name},
+                step="scope_and_design_plan",
+                validate=lambda item: validate_scope_and_design_plan(self, item),
                 retry_prompt=(
-                    f"Submit your blank-slate design and verification plan via `{BlankSlateDesignPlan.tool_name}`."
+                    "Complete primary archaeology, 3-route design, and verification plan via "
+                    f"`{ScopeAndDesignPlan.tool_name}`."
                 ),
             )
             self.current_plan = plan
+            plan_artifact_path = (
+                self.workflow.session_directory
+                / self.workflow.config.RUNTIME_DIR_NAME
+                / self.workflow.config.WORKFLOW_RUNTIME_DIR_NAME
+                / f"plan_cycle_{self.review_number}.json"
+            )
+            plan_artifact_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            write_private_text(
+                plan_artifact_path,
+                json.dumps(plan.model_dump(mode="json"), indent=2, ensure_ascii=False) + "\n",
+            )
+            cycle.write_state_card(
+                [
+                    f"# Layer-3 Cycle #{self.review_number} State Card",
+                    f"- Mode: `{plan.mode}` | Scope: `{plan.scope}` | Repo: `{plan.repository_root}`",
+                    f"- Plan artifact: `{plan_artifact_path}`",
+                    f"- Planned deletions: {plan.superseded_paths_to_delete[:6]}",
+                ]
+            )
 
-            implementation_dump: dict[str, object] | None = None
-            architecture_audit_dump: dict[str, object] | None = None
-            craft_audit_dump: dict[str, object] | None = None
-            verification_dump: dict[str, object] | None = None
+            challenge_note: str | None = None
+            if (
+                pre_edit_challenge is not None
+                and plan.requires_new_worktree_execution
+                and plan.scope == "major_structural"
+                and plan.mode != "review_pr"
+            ):
+                cached_note = cycle.saved_cycle.get("pre_edit_challenge")
+                if isinstance(cached_note, str):
+                    challenge_note = cached_note or None
+                else:
+                    challenge_note = await pre_edit_challenge(plan, plan_artifact_path)
+                    cycle.saved_cycle["pre_edit_challenge"] = challenge_note or ""
+                    self.workflow.persist_cycle_step(
+                        cycle.saved_cycle,
+                        expected_steering_revision=started_steering_revision,
+                    )
+
             if plan.requires_new_worktree_execution:
-                self.workflow.checkpoint.current_stage = "worktree_implementation"
-                implementation = await cycle.run_step(
-                    "implementation",
-                    WorktreeImplementationReport,
-                    template="maintainer/implement_worktree.j2",
+                self.workflow.checkpoint.current_stage = "execute_and_audit"
+                execution = await cycle.run_step(
+                    "execution",
+                    WorktreeExecutionAndAudit,
+                    template="maintainer/execute_and_audit.j2",
                     context={
-                        **base_context,
-                        "pool_items": self.workflow.exploration_pool.list(),
-                        "audit": audit.model_dump(),
-                        "excavation": excavation_dump,
-                        "plan": plan.model_dump(),
-                        "step_tool": WorktreeImplementationReport.tool_name,
+                        "mode": plan.mode,
+                        "scope": plan.scope,
+                        "repository_root": plan.repository_root,
+                        "allow_remote_pr_actions": self.workflow.checkpoint.allow_remote_pr_actions,
+                        "plan_artifact_path": str(plan_artifact_path),
+                        "superseded_paths_to_delete": plan.superseded_paths_to_delete,
+                        "verification_plan": plan.verification_plan,
+                        "pre_edit_challenge": challenge_note,
+                        "principle_paths": principle_paths,
+                        "create_tool": create_maintenance_candidate.__name__,
+                        "step_tool": WorktreeExecutionAndAudit.tool_name,
                     },
-                    step="implement_worktree_changes",
-                    validate=lambda item: validate_worktree_implementation_report(self, item),
+                    step="execute_and_audit_worktree",
+                    validate=lambda item: validate_worktree_execution_and_audit(self, item),
                     on_restored=sync_restored_candidate,
                     retry_prompt=(
-                        f"Allocate/use the candidate worktree, complete code/doc changes and deletions, and submit `{WorktreeImplementationReport.tool_name}`."
+                        "Complete isolated worktree edits, dead-code subtraction, and local "
+                        f"verification, then submit `{WorktreeExecutionAndAudit.tool_name}`."
                     ),
                 )
-                self.current_implementation = implementation
-                implementation_dump = implementation.model_dump()
-
-                worktree_root = resolve_active_maintainer_worktree(self)
-                worktree_context = {"active_worktree_path": str(worktree_root)}
-
-                self.workflow.checkpoint.current_stage = "module_architecture_audit"
-                architecture_audit = await cycle.run_step(
-                    "architecture_audit",
-                    ModuleArchitectureSelfAudit,
-                    template="maintainer/audit_module_architecture.j2",
-                    context={
-                        **base_context,
-                        **worktree_context,
-                        "pool_items": self.workflow.exploration_pool.list(),
-                        "audit": audit.model_dump(),
-                        "excavation": excavation_dump,
-                        "plan": plan.model_dump(),
-                        "implementation": implementation_dump,
-                        "step_tool": ModuleArchitectureSelfAudit.tool_name,
-                    },
-                    step="audit_module_architecture",
-                    validate=lambda item: validate_module_architecture_self_audit(self, item),
-                    retry_prompt=(
-                        "Read complete touched modules end to end, remove dead/redundant code and "
-                        f"any format violation in place, and submit `{ModuleArchitectureSelfAudit.tool_name}`."
-                    ),
+                self.current_execution = execution
+                cycle.write_state_card(
+                    [
+                        f"# Layer-3 Cycle #{self.review_number} State Card",
+                        f"- Candidate: `#{execution.candidate_id}` | local_verified={execution.local_verification_passed} | unresolved={len(execution.unresolved_defects)}",
+                        f"- Touched files: {execution.touched_or_reviewed_files[:6]}",
+                    ]
                 )
-                self.current_architecture_audit = architecture_audit
-                architecture_audit_dump = architecture_audit.model_dump()
-
-                self.workflow.checkpoint.current_stage = "craft_and_symmetry_audit"
-                craft_audit = await cycle.run_step(
-                    "craft_audit",
-                    CraftAndSymmetrySelfAudit,
-                    template="maintainer/audit_craft_and_symmetry.j2",
-                    context={
-                        **base_context,
-                        **worktree_context,
-                        "pool_items": self.workflow.exploration_pool.list(),
-                        "audit": audit.model_dump(),
-                        "excavation": excavation_dump,
-                        "plan": plan.model_dump(),
-                        "implementation": implementation_dump,
-                        "architecture_audit": architecture_audit_dump,
-                        "step_tool": CraftAndSymmetrySelfAudit.tool_name,
-                    },
-                    step="audit_craft_and_symmetry",
-                    validate=lambda item: validate_craft_and_symmetry_self_audit(self, item),
-                    retry_prompt=(
-                        f"Execute symmetry, task-agnosticism, UI, and doc checks across the worktree and submit `{CraftAndSymmetrySelfAudit.tool_name}`."
-                    ),
-                )
-                self.current_craft_audit = craft_audit
-                craft_audit_dump = craft_audit.model_dump()
-
-                self.workflow.checkpoint.current_stage = "worktree_and_gates"
-                verification = await cycle.run_step(
-                    "verification",
-                    WorktreeVerificationReport,
-                    template="maintainer/execute_worktree.j2",
-                    context={
-                        **base_context,
-                        **worktree_context,
-                        "pool_items": self.workflow.exploration_pool.list(),
-                        "audit": audit.model_dump(),
-                        "excavation": excavation_dump,
-                        "plan": plan.model_dump(),
-                        "implementation": implementation_dump,
-                        "architecture_audit": architecture_audit_dump,
-                        "craft_audit": craft_audit_dump,
-                        "step_tool": WorktreeVerificationReport.tool_name,
-                    },
-                    step="execute_worktree_and_gates",
-                    validate=lambda item: validate_worktree_verification_report(self, item),
-                    on_restored=sync_restored_candidate,
-                    retry_prompt=(
-                        f"Run the full local verification suite inside the candidate worktree and submit `{WorktreeVerificationReport.tool_name}`."
-                    ),
-                )
-                self.current_verification = verification
-                verification_dump = verification.model_dump()
 
             self.workflow.checkpoint.current_stage = "settlement"
             decision = await cycle.run_step(
@@ -363,16 +275,27 @@ class MaintainerAgent(BaseAgent):
                 MaintenanceTurnDecision,
                 template="maintainer/decide_turn.j2",
                 context={
-                    **base_context,
+                    "mode": plan.mode,
+                    "scope": plan.scope,
+                    "active_candidate_id": (
+                        self.current_execution.candidate_id
+                        if self.current_execution is not None
+                        else self.active_candidate_id
+                    ),
                     "active_worktree_path": str(resolve_active_maintainer_worktree(self)),
+                    "local_verification_passed": (
+                        self.current_execution.local_verification_passed
+                        if self.current_execution is not None
+                        else None
+                    ),
+                    "unresolved_defects": (
+                        self.current_execution.unresolved_defects
+                        if self.current_execution is not None
+                        else []
+                    ),
+                    "review_path": self.review_path,
                     "pool_items": self.workflow.exploration_pool.list(),
-                    "audit": audit.model_dump(),
-                    "excavation": excavation_dump,
-                    "plan": plan.model_dump(),
-                    "implementation": implementation_dump,
-                    "architecture_audit": architecture_audit_dump,
-                    "craft_audit": craft_audit_dump,
-                    "verification": verification_dump,
+                    "stop_conditions": tuple(revision.task_submission.constraints.stop_conditions),
                     "tool": MaintenanceTurnDecision.tool_name,
                 },
                 step="commit_maintenance_decision",
@@ -382,10 +305,5 @@ class MaintainerAgent(BaseAgent):
             self.workflow.checkpoint.pending_cycle_state.clear()
             return decision
         finally:
-            self.current_audit = None
-            self.current_excavation = None
             self.current_plan = None
-            self.current_implementation = None
-            self.current_architecture_audit = None
-            self.current_craft_audit = None
-            self.current_verification = None
+            self.current_execution = None

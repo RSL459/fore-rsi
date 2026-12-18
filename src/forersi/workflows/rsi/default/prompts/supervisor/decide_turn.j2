@@ -3,16 +3,20 @@ SPDX-License-Identifier: Apache-2.0
 SPDX-FileCopyrightText: Copyright contributors to the ForeRSI project
 #}
 
-Supervision Settlement Step (Commit Turn Settlement) for task revision {{ revision }} (`{{ task_file }}`).
+Supervision Settlement Step (Post-Edit Subtraction Check & Turn Commit) for task revision {{ revision }} (`{{ task_file }}`).
 - Active inner session: `{{ active_inner_session | default(none) or "none" }}` (observing candidate: `{{ ("#" ~ observing_candidate_id) if (observing_candidate_id is defined and observing_candidate_id) else "none" }}`)
-{% if evolution is defined and evolution and evolution.candidate_id is defined %}- Edited candidate: `#{{ evolution.candidate_id }}` (`deployment_mode={{ evolution.deployment_mode | default("unknown") }}`)
-{% endif %}{% if craft_audit is defined and craft_audit and craft_audit.unresolved_defects is defined and craft_audit.unresolved_defects %}- Unresolved post-edit craft defects: `{{ craft_audit.unresolved_defects | tojson }}`
+{% if evolution is defined and evolution and evolution.candidate_id is defined %}- Edited candidate: `#{{ evolution.candidate_id }}` (`deployment_mode={{ evolution.deployment_mode | default("unknown") }}`, `changed_files={{ (evolution.changed_files | default([])) | tojson }}`)
 {% endif %}- Review report path (optional, write concise summary here when notable diagnosis or workflow evolution landed): `{{ review_path }}`
 - Whole-task `stop_conditions`: `{{ (stop_conditions | default([])) | list | tojson }}`
 - Combined budget status: `{{ budget_status | tojson }}`
 
-Re-anchor turn settlement on direct disk verification (confirm live `<inner>/runtime/active_workflow.json` / `workflow.json` state and clean candidate directory directly rather than assuming deployment succeeded from prior step notes), zero-human-babysitting ownership, and stage-by-stage `mature` discipline (never leave verified candidates unsettled in long chains, and never rest in `'observe'` while inner progress stagnates or human-facing deliverables/code remain rough), then finalize via `{{ tool }}`:
+{% if evolution is defined and evolution and evolution.deployment_mode != "retire_falsified" %}
+Before committing, re-read every modified candidate `.py` / `.j2` file end to end (listing them in `inspected_candidate_modules`), delete any dead helpers, superseded prompt rules, or duplicate code in place, and confirm `<inner>/runtime/active_workflow.json` / `workflow.json` directly on disk.
+{% else %}
+Confirm live `<inner>/runtime/active_workflow.json` / `workflow.json` directly on disk rather than assuming prior state.
+{% endif %}
+Finalize via `{{ tool }}`:
 - `'observe'`: monitor `active_inner_session` on `observing_candidate_id` until the next concrete inflection point (`next_check_after_seconds`, `wake_after_inner_events`);
 - `'retire_candidate'`: retire a falsified or superseded `candidate_id` (`continue_immediately=true` to branch a replacement right away);
-- `'promote_candidate'`: settle each verified workflow milestone `candidate_id` into `'mature'` promptly via independent blind `Checker` verification (`continue_immediately=true` to branch the next stage immediately once approved);
-- `'finish'`: request blind `Checker` sign-off once at least one `'mature'` workflow has resolved the core research-velocity, code-craft, and deliverable gaps (setting `confirmed_stop_condition` only when an exact string in `stop_conditions` holds).
+- `'promote_candidate'`: settle a verified workflow milestone `candidate_id` into `'mature'` via independent blind 2-pass `Checker` (`continue_immediately=true` to branch the next stage, or `finalize_session=true` to conclude the outer RSI session in the same audit without a second `finish` call);
+- `'finish'`: request blind `Checker` sign-off once at least one `'mature'` workflow has resolved the core goals (setting `confirmed_stop_condition` only when an exact string in `stop_conditions` holds).

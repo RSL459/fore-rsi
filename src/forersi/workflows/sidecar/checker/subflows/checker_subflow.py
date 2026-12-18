@@ -6,29 +6,21 @@
 from __future__ import annotations
 
 import asyncio
-import shutil
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from loguru import logger
-
 from forersi.reporting import BASELINE_ID
-from forersi.utils.prompt_renderer import merge_prompts
-from forersi.workflow_runtimes.base_agent import (
-    AgentQuotaExhaustedError,
-    AgentTransientTurnError,
-)
 from forersi.workflow_runtimes.exploration_pool import ExplorationItem, ExplorationPool
 from forersi.workflow_runtimes.session_monitor import summarize_session_agent_conversations
 from forersi.workflow_runtimes.task import Task, TaskRevision
-from forersi.workflow_runtimes.workspace_provisioning import provision_workspace_checkout
+from forersi.workflow_runtimes.workspace_provisioning import (
+    provision_workspace_checkout,
+    remove_provisioned_workspace,
+)
 
-from ..agents.checker import CheckerAgent, PublicationCandidateSpec
-from ..agents.checker.tools import PublicationCheck, validate_publication_check
-from ..agents.verifier import VerifierAgent
-from ..agents.verifier.agent import (
-    describe_workspace_verification,
-    resolve_parent_workspaces,
+from ..agents.checker import (
+    CheckerAgent,
+    PublicationCandidateSpec,
 )
 
 if TYPE_CHECKING:
@@ -107,59 +99,81 @@ async def run_checker_subflow(workflow: SidecarCheckerWorkflow, workspace_id: st
             task_revision_number=revision.revision_number,
         )
 
+    completed_by_source = {
+        item.reused_from: item.status
+        for item in workflow.exploration_pool.list()
+        if item.task_revision_number == revision.revision_number and item.reused_from
+    }
     approved_count = 0
     rejected_count = 0
-    for idx, cand in enumerate(candidates, start=1):
+    for cand in candidates:
         if workflow.shutting_down or workflow.task.should_stop:
             break
         assert cand.exploration_id is not None
-        audit_id = str(idx)
-        probe_summary: str | None = None
-        if cand.exploration_id != BASELINE_ID:
-            probe_decision = await run_standalone_verifier_turn(
-                workflow,
-                workspace_id=workspace_id,
-                target_dir=target_dir,
-                target_pool=target_pool,
-                target_revision=target_revision,
-                candidate=cand,
-                conversation_records=mapped_convs,
-            )
-            probe_summary = probe_decision.probe_summary
-            if not probe_decision.passed:
+        source_tag = f"{target_dir.name} #{cand.exploration_id}"
+        if source_tag in completed_by_source:
+            if completed_by_source[source_tag] == "mature":
+                approved_count += 1
+            else:
                 rejected_count += 1
-                record_standalone_audit_item(
-                    workflow,
-                    revision_number=revision.revision_number,
-                    audit_id=audit_id,
-                    candidate=cand,
-                    approved=False,
-                    summary=f"[Verifier probe bounce] {probe_decision.probe_summary}",
-                    checker_name=workflow.checkpoint.verifier_name or "verifier-1",
-                    checker_model=None,
-                )
-                continue
-
+            continue
         spec = PublicationCandidateSpec(
             item_id=cand.exploration_id,
             publish=True,
             is_finish=False,
             is_baseline=cand.exploration_id == BASELINE_ID,
             conclusion=cand.analysis_summary or cand.description,
-            probe_summary=probe_summary,
         )
-        checker, submission = await workflow.run_resilient_checker_turn(
-            workspace_id,
-            lambda active_checker, bound_spec=spec: run_readonly_publication_audit(
-                active_checker,
-                target_dir=target_dir,
-                target_pool=target_pool,
-                target_revision=target_revision,
-                spec=bound_spec,
-                conversation_records=mapped_convs,
-            ),
-            retry_delay_seconds=15.0,
-        )
+
+        pending_feedback = workflow.checkpoint.pending_feedback
+        if pending_feedback is not None:
+            workflow.checkpoint.pending_feedback = None
+            workflow.save_checkpoint()
+
+        async def run_isolated_standalone_attempt(
+            active_checker: CheckerAgent,
+            *,
+            bound_cand: ExplorationItem = cand,
+            bound_spec: PublicationCandidateSpec = spec,
+            bound_feedback: str | None = pending_feedback,
+        ):
+            verify_dir = (
+                await provision_verification_workspace(workflow, bound_cand)
+                if bound_cand.exploration_id != BASELINE_ID
+                else None
+            )
+            try:
+                assert isinstance(target_revision, TaskRevision)
+                return await active_checker.audit_publication_batch(
+                    target_session_dir=target_dir,
+                    target_pool=target_pool,
+                    revision=target_revision,
+                    specs=(bound_spec,),
+                    verification_workspaces=(
+                        {bound_spec.item_id: verify_dir} if verify_dir is not None else None
+                    ),
+                    conversation_records=mapped_convs,
+                    enforce_workspace_fingerprint=False,
+                    operator_feedback=bound_feedback,
+                )
+            finally:
+                if verify_dir is not None:
+                    await asyncio.to_thread(remove_provisioned_workspace, verify_dir)
+
+        try:
+            checker, submission = await workflow.run_resilient_checker_turn(
+                workspace_id,
+                run_isolated_standalone_attempt,
+                retry_delay_seconds=15.0,
+            )
+        except BaseException:
+            if pending_feedback:
+                existing = workflow.checkpoint.pending_feedback
+                workflow.checkpoint.pending_feedback = (
+                    f"{pending_feedback}\n\n{existing}" if existing else pending_feedback
+                )
+                workflow.save_checkpoint()
+            raise
         verdict = submission.verdicts[0]
         checker_model, _ = checker.agent_runtime.model_selection()
         if verdict.approved:
@@ -169,7 +183,7 @@ async def run_checker_subflow(workflow: SidecarCheckerWorkflow, workspace_id: st
         record_standalone_audit_item(
             workflow,
             revision_number=revision.revision_number,
-            audit_id=audit_id,
+            source_tag=source_tag,
             candidate=cand,
             approved=verdict.approved,
             summary=verdict.reason,
@@ -200,158 +214,32 @@ async def provision_verification_workspace(
         workflow.workspaces_directory / f"{verification_index}-verify-node-{candidate_id}"
     ).resolve()
     if destination_workspace.exists():
-        shutil.rmtree(destination_workspace, ignore_errors=True)
-    await asyncio.to_thread(
+        await asyncio.to_thread(remove_provisioned_workspace, destination_workspace)
+    provisioned = await asyncio.to_thread(
         provision_workspace_checkout, source_workspace.resolve(), destination_workspace
     )
+    if not provisioned:
+        await asyncio.to_thread(remove_provisioned_workspace, destination_workspace)
+        return None
     return destination_workspace
-
-
-async def run_standalone_verifier_turn(
-    workflow: SidecarCheckerWorkflow,
-    *,
-    workspace_id: str,
-    target_dir: Path,
-    target_pool: ExplorationPool,
-    target_revision: object,
-    candidate: ExplorationItem,
-    conversation_records: dict[str, tuple[str, tuple[Path, ...]]],
-):
-    """Run one `Verifier` probe with transient retry and quota failover in standalone mode."""
-    assert isinstance(target_revision, TaskRevision)
-    assert candidate.exploration_id is not None
-    transient_failures = 0
-    while True:
-        verifier = await workflow.ensure_verifier_member(workspace_id)
-        verify_dir = await provision_verification_workspace(workflow, candidate)
-        try:
-            return await verifier.verify_candidate(
-                target_session_dir=target_dir,
-                target_pool=target_pool,
-                revision=target_revision,
-                candidate=candidate,
-                conclusion=candidate.analysis_summary or candidate.description,
-                publish=True,
-                is_finish=False,
-                verification_workspace=verify_dir,
-                conversation_records=conversation_records,
-            )
-        except AgentTransientTurnError as error:
-            transient_failures += 1
-            if transient_failures >= workflow.config.max_attempts:
-                raise
-            logger.warning(
-                "Verifier turn hit transient error ({}/{}); retrying in 15s: {}",
-                transient_failures,
-                workflow.config.max_attempts,
-                error,
-            )
-            await asyncio.sleep(15.0)
-        except AgentQuotaExhaustedError as quota_error:
-            if not await workflow.failover_exhausted_agent(
-                quota_error,
-                required_roles=(VerifierAgent,),
-            ):
-                raise
-        finally:
-            if verify_dir is not None:
-                shutil.rmtree(verify_dir, ignore_errors=True)
-
-
-async def run_readonly_publication_audit(
-    checker: CheckerAgent,
-    *,
-    target_dir: Path,
-    target_pool: ExplorationPool,
-    target_revision: object,
-    spec: PublicationCandidateSpec,
-    conversation_records: dict[str, tuple[str, tuple[Path, ...]]],
-):
-    """Run blind `Checker` publication verification without mutating a read-only `--reference` DB."""
-    assert isinstance(target_revision, TaskRevision)
-    await checker.agent_runtime.reset_conversation()
-    item = target_pool.get(spec.item_id)
-    item_dir = target_pool.item_directory(spec.item_id, item.name)
-    record_path = (item_dir / item.exploration_record_path).resolve()
-    artifacts_dir = (item_dir / "artifacts").resolve()
-    target_shared = (target_dir / "shared").resolve()
-    target_profile = target_shared / "target_profile.md"
-    runbook_path = target_shared / "experiment_runbook.md"
-    context = {
-        "revision": target_revision.revision_number,
-        "task_file": target_revision.revision_file_path.resolve(),
-        "target_session_dir": target_dir.resolve(),
-        "exploration_database": target_pool.database_path.resolve(),
-        "candidates": [
-            {
-                "spec": spec,
-                "item": item,
-                "record_path": record_path,
-                "artifacts_dir": artifacts_dir if artifacts_dir.is_dir() else None,
-                "parent_workspaces": resolve_parent_workspaces(target_pool, item),
-                "workspace_verification": await asyncio.to_thread(
-                    describe_workspace_verification, item
-                ),
-                "comparison_catalog": target_pool.comparison_catalog(),
-            }
-        ],
-        "stop_conditions": tuple(target_revision.task_submission.constraints.stop_conditions),
-        "has_finish_claim": spec.is_finish,
-        "target_profile_path": target_profile if target_profile.is_file() else None,
-        "runbook_path": runbook_path if runbook_path.is_file() else None,
-        "operator_intent_path": (
-            intent_p
-            if (intent_p := (target_dir / "shared" / "operator_intent.md").resolve()).is_file()
-            else None
-        ),
-        "conversation_records": conversation_records,
-        "pool_items": target_pool.list(),
-        "tool": PublicationCheck.tool_name,
-    }
-    prompt = merge_prompts(
-        [
-            checker.workflow.render_role_prompt(
-                "common/user.j2",
-                {
-                    "viewer_workgroup": checker.workgroup.workgroup_name,
-                    "viewer_member": checker.get_full_name(),
-                    "include_shared_messages": False,
-                },
-            ),
-            checker.workflow.render_role_prompt("checker/check_publication.j2", context),
-        ]
-    )
-    return await checker.ask(
-        prompt,
-        PublicationCheck,
-        step="check_publication",
-        validate=lambda submission: validate_publication_check(
-            target_pool=target_pool,
-            target_revision=target_revision,
-            active_specs=(spec,),
-            submission=submission,
-            enforce_workspace_fingerprint=False,
-        ),
-        retry_prompt=f"Complete your audit and submit via `{PublicationCheck.tool_name}`.",
-    )
 
 
 def record_standalone_audit_item(
     workflow: SidecarCheckerWorkflow,
     *,
     revision_number: int,
-    audit_id: str,
+    source_tag: str,
     candidate: ExplorationItem,
     approved: bool,
     summary: str,
     checker_name: str,
     checker_model: str | None,
-) -> None:
+) -> str:
     """Record one standalone verification verdict in `SidecarCheckerWorkflow.exploration_pool`."""
     pool = workflow.exploration_pool
-    pool.add(
+    audit_id = pool.add(
         ExplorationItem(
-            exploration_id=audit_id,
+            exploration_id=None,
             name=f"Audit target #{candidate.exploration_id}: {candidate.name}",
             description=candidate.description,
             status="mature" if approved else "retired",
@@ -359,9 +247,14 @@ def record_standalone_audit_item(
             analysis_summary=summary,
             checker_name=checker_name,
             checker_model=checker_model,
+            reused_from=source_tag,
         ),
         task_revision_number=revision_number,
     )
-    pool.append_record(audit_id, f"## Verification Verdict (`approved={approved}`)\n\n{summary}")
+    pool.append_record(
+        audit_id,
+        f"## Verification Verdict (`approved={approved}`)\n\n{summary}",
+    )
     workflow.save_checkpoint()
     workflow.request_report_refresh()
+    return audit_id

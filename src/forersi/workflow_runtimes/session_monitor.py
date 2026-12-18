@@ -89,6 +89,7 @@ class SessionSnapshot:
     stage_evaluations_count: int = 0
     failed_attempts: int = 0
     watchdog_reports_count: int = 0
+    watchdog_interventions_count: int = 0
 
     def to_dict(self) -> dict[str, object]:
         """Convert this snapshot into a JSON-serializable dictionary."""
@@ -105,7 +106,7 @@ class SessionMonitor:
                 +-- `active_workflow` rolled_back/rejected --> wake (`overlay_*`)
                 +-- target `running` -> terminal/stopped   --> wake (`inner_session_*`)
                 +-- `#0` baseline settled                  --> wake (`baseline_settled`)
-                +-- new Watchdog review published          --> wake (`inner_watchdog_report_published`)
+                +-- verified Watchdog intervention         --> wake (`inner_watchdog_intervention_published`)
                 +-- settled + failed >= `wake_after_events`--> wake (`inner_progress_advanced`)
                 +-- monotonic() >= deadline                --> wake (`scheduled_check_window`)
     """
@@ -235,9 +236,9 @@ def evaluate_wakeup_reasons(
 
     if (
         wake_on_watchdog_reports
-        and current.watchdog_reports_count > baseline.watchdog_reports_count
+        and current.watchdog_interventions_count > baseline.watchdog_interventions_count
     ):
-        reasons.append("inner_watchdog_report_published")
+        reasons.append("inner_watchdog_intervention_published")
 
     settled_delta = max(0, current.settled_items - baseline.settled_items)
     failed_delta = max(0, current.failed_attempts - baseline.failed_attempts)
@@ -361,7 +362,9 @@ def capture_session_snapshot(output_dir: Path, session_ref: str) -> SessionSnaps
                 if exploration_id:
                     failed_attempts += pool.archived_attempt_count(exploration_id, name=item.name)
 
-    watchdog_reports_count = len(WatchdogReports(session_dir).published_names())
+    watchdog_store = WatchdogReports(session_dir)
+    watchdog_reports_count = len(watchdog_store.published_names())
+    watchdog_interventions_count = len(watchdog_store.intervention_names())
     return SessionSnapshot(
         session_name=session_name,
         session_directory=str(session_dir),
@@ -383,6 +386,7 @@ def capture_session_snapshot(output_dir: Path, session_ref: str) -> SessionSnaps
         stage_evaluations_count=stage_evaluations_count,
         failed_attempts=failed_attempts,
         watchdog_reports_count=watchdog_reports_count,
+        watchdog_interventions_count=watchdog_interventions_count,
     )
 
 
@@ -397,7 +401,7 @@ def is_derived_summary_report_path(candidate_path: str | Path) -> bool:
     resolved = Path(candidate_path)
     if resolved.name in DERIVED_SUMMARY_REPORT_FILENAMES:
         return True
-    return "watchdog" in resolved.parts and resolved.suffix.lower() in {".json", ".md"}
+    return resolved.parent.name == "watchdog" and resolved.suffix.lower() in {".json", ".md"}
 
 
 def filter_non_report_primary_paths(paths: Sequence[str | Path]) -> list[str]:

@@ -449,7 +449,7 @@ def same_directory(left: Path, right: Path) -> bool:
 def compute_workspace_fingerprint(checkout: Path) -> str | None:
     """Return a deterministic content fingerprint for `checkout` (`git:<head>[+<sha>]` or `tree:<sha>`).
 
-    Called via `asyncio.to_thread` from Explorer, Experimenter, Verifier, and Checker boundaries to
+    Called via `asyncio.to_thread` from Explorer, Experimenter, and Checker boundaries to
     verify that a delivered checkout matches its submitted or measured code state while ignoring
     compiled/cache artifacts and `.gitignore`d outputs.
     """

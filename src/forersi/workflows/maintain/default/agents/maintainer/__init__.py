@@ -1,50 +1,34 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the ForeRSI project
 
-"""`MaintainerAgent` and multi-step repository maintenance/review schemas for `ForersiMaintainWorkflow`."""
+"""Layer-3 `MaintainerAgent` and adaptive 3-stage schema exports."""
 
 from .agent import MaintainerAgent
 from .tools import (
-    BlankSlateDesignPlan,
-    CraftAndSymmetrySelfAudit,
-    HistoryAndImpactAudit,
     MaintenanceAction,
-    MaintenanceDeepIssueExcavation,
     MaintenanceMode,
+    MaintenanceScope,
     MaintenanceTurnDecision,
-    ModuleArchitectureSelfAudit,
-    WorktreeImplementationReport,
-    WorktreeVerificationReport,
+    ScopeAndDesignPlan,
+    WorktreeExecutionAndAudit,
     commit_maintenance_turn,
     create_maintenance_candidate,
-    validate_blank_slate_plan,
-    validate_craft_and_symmetry_self_audit,
-    validate_history_and_impact_audit,
-    validate_maintenance_deep_issue_excavation,
-    validate_module_architecture_self_audit,
-    validate_worktree_implementation_report,
-    validate_worktree_verification_report,
+    resolve_active_maintainer_worktree,
+    validate_scope_and_design_plan,
+    validate_worktree_execution_and_audit,
 )
 
 __all__ = [
-    "BlankSlateDesignPlan",
-    "CraftAndSymmetrySelfAudit",
-    "HistoryAndImpactAudit",
     "MaintainerAgent",
     "MaintenanceAction",
-    "MaintenanceDeepIssueExcavation",
     "MaintenanceMode",
+    "MaintenanceScope",
     "MaintenanceTurnDecision",
-    "ModuleArchitectureSelfAudit",
-    "WorktreeImplementationReport",
-    "WorktreeVerificationReport",
+    "ScopeAndDesignPlan",
+    "WorktreeExecutionAndAudit",
     "commit_maintenance_turn",
     "create_maintenance_candidate",
-    "validate_blank_slate_plan",
-    "validate_craft_and_symmetry_self_audit",
-    "validate_history_and_impact_audit",
-    "validate_maintenance_deep_issue_excavation",
-    "validate_module_architecture_self_audit",
-    "validate_worktree_implementation_report",
-    "validate_worktree_verification_report",
+    "resolve_active_maintainer_worktree",
+    "validate_scope_and_design_plan",
+    "validate_worktree_execution_and_audit",
 ]

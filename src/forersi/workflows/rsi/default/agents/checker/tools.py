@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the ForeRSI project
 
-"""Three-pass independent `Checker` schemas and deterministic validators for `RsiDefaultWorkflow`."""
+"""Two-pass independent `Checker` schemas and validators for `RsiDefaultWorkflow`."""
 
 from __future__ import annotations
 
@@ -12,18 +12,16 @@ from typing import TYPE_CHECKING, ClassVar
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BaseModel, ConfigDict, Field
 
+from forersi.workflow_runtimes.hygiene import check_workflow_hygiene
 from forersi.workflow_runtimes.session_monitor import filter_non_report_primary_paths
 from forersi.workflow_runtimes.types import RequiredText
-from forersi.workflows.maintain.craft_audit import audit_fore_rsi_craft
 
 if TYPE_CHECKING:
     from ...workflow import RsiDefaultWorkflow
 
 __all__ = [
-    "InnerEvidenceAndDynamicsAudit",
     "WorkflowCheckDecision",
     "WorkflowCodeAndCraftAudit",
-    "validate_inner_evidence_and_dynamics_audit",
     "validate_workflow_check",
     "validate_workflow_code_and_craft_audit",
 ]
@@ -45,14 +43,14 @@ class WorkflowCodeAndCraftAudit(BaseModel):
     )
     blank_slate_and_three_way_split_clean: bool = Field(
         description=(
-            "True when candidate code enforces the three-way ownership split, preserves continuous working-role "
-            "conversations without resets, keeps MCP tools minimal, and works identically standalone and via hot-switch."
+            "True when candidate code enforces clean single-owner modularity, preserves continuous "
+            "working-role conversations, keeps MCP tools minimal, and works standalone and via hot-switch."
         )
     )
     optimization_task_agnostic_and_craft_clean: bool = Field(
         description=(
-            "True when general-workflow changes hold across inference, design, and Kaggle without single-task bias, "
-            "and contain zero `_foo` helpers, shims, single-incident prompt walls, or AI buzzwords."
+            "True when general-workflow changes hold across inference, design, and Kaggle without "
+            "single-task bias, dead code, legacy shims, or bloated prompts."
         )
     )
     code_and_prompt_findings: RequiredText = Field(
@@ -60,15 +58,15 @@ class WorkflowCodeAndCraftAudit(BaseModel):
     )
     code_and_prompt_defects: list[str] = Field(
         default_factory=list,
-        description="Every concrete architectural, load/hot-switch, task-bias, `_foo`, or prompt defect uncovered in Pass 1 (`[]` only when zero defects exist).",
+        description="Every concrete architectural, load/hot-switch, task-bias, or prompt defect uncovered in Pass 1 (`[]` only when zero defects exist).",
     )
 
 
-class InnerEvidenceAndDynamicsAudit(BaseModel):
-    """Pass-2 blind audit of raw inner-session primary records, workload parity, and substantive research velocity."""
+class WorkflowCheckDecision(BaseModel):
+    """Pass-2 inner-evidence audit and final blind `Checker` verdict."""
 
     model_config = ConfigDict(extra="forbid")
-    tool_name: ClassVar[str] = "submit_inner_evidence_and_dynamics_audit"
+    tool_name: ClassVar[str] = "submit_workflow_check"
 
     inspected_inner_records: list[str] = Field(
         default_factory=list,
@@ -79,38 +77,32 @@ class InnerEvidenceAndDynamicsAudit(BaseModel):
         ),
     )
     evaluation_workload_parity_verified: bool = Field(
+        default=True,
         description=(
-            "True when `#0` and candidate evaluations satisfy 100% workload or deliverable completion parity "
-            "without premature timeouts, survivorship bias, or uninvalidated truncated runs (vacuously True "
-            "when authoring a cold-start workflow before an inner run has executed)."
-        )
+            "True when `#0` and candidate evaluations satisfy 100% workload or deliverable completion "
+            "parity without timeout truncation or leakage (vacuously True for a cold-start `#0` workflow)."
+        ),
     )
     substantive_velocity_and_synthesis_verified: bool = Field(
+        default=True,
         description=(
-            "True when inner dynamics demonstrate genuine frontier/behavioral/deliverable progress (or a verified cold-start/foundation "
-            "milestone) rather than crash-free slot utilization over shallow local or cosmetic micro-tweaks, unmerged component wins, or abandoned fixable failures."
-        )
-    )
-    inner_evidence_findings: RequiredText = Field(
-        description="Concrete Pass-2 findings across inner evaluation accuracy, synthesis, velocity, and token/compute/disk economy."
+            "True when inner dynamics demonstrate genuine frontier/behavioral/deliverable progress "
+            "(or a verified cold-start/foundation milestone) rather than shallow micro-tweaks or unmerged wins."
+        ),
     )
     evidence_and_dynamics_defects: list[str] = Field(
         default_factory=list,
-        description="Every concrete evaluation-accuracy, stagnation, unmerged-win, fixable-failure, or deliverable defect uncovered in Pass 2 (`[]` only when zero defects exist).",
+        description="Every concrete evaluation-accuracy, stagnation, unmerged-win, fixable-failure, or deliverable defect uncovered in Pass 2.",
     )
-
-
-class WorkflowCheckDecision(BaseModel):
-    """Pass-3 final `Checker` verdict synthesizing Pass-1 workflow craft and Pass-2 inner empirical evidence."""
-
-    model_config = ConfigDict(extra="forbid")
-    tool_name: ClassVar[str] = "submit_workflow_check"
-
     approved: bool = Field(
         description="True only when Pass 1 and Pass 2 both passed with zero defects; False to request rework."
     )
     reason: RequiredText = Field(
         description="Concrete code-and-evidence justification or actionable rework instructions synthesizing Passes 1 and 2."
+    )
+    followup_notes: list[str] = Field(
+        default_factory=list,
+        description="Optional non-blocking improvements permitted alongside `approved=True`.",
     )
     confirmed_stop_condition: str | None = Field(
         default=None,
@@ -152,7 +144,7 @@ def validate_workflow_code_and_craft_audit(
     *,
     candidate_directory: Path | None = None,
 ) -> WorkflowCodeAndCraftAudit:
-    """Require Pass 1 to read real candidate files on disk and run standalone/lint checks in Bash."""
+    """Require Pass 1 to read real candidate files on disk and verify mechanical hygiene."""
     search_bases: list[Path] = []
     for maybe_base in (
         candidate_directory,
@@ -202,11 +194,11 @@ def validate_workflow_code_and_craft_audit(
         )
         and not cleaned_defects
     ):
-        report = audit_fore_rsi_craft(candidate_directory)
-        if report.hard_violations:
+        report = check_workflow_hygiene(candidate_directory, knowledge_source="builtin")
+        if report.violations:
             raise ToolError(
-                f"Deterministic `craft_audit` detected hard violations in `{candidate_directory}` "
-                f"({list(report.hard_violations)}); mark the failing cleanliness flag `False` "
+                f"Mechanical hygiene check detected violations in `{candidate_directory}` "
+                f"({list(report.violations)}); mark the failing cleanliness flag `False` "
                 "and list them in `code_and_prompt_defects`."
             )
     return audit.model_copy(
@@ -218,14 +210,15 @@ def validate_workflow_code_and_craft_audit(
     )
 
 
-def validate_inner_evidence_and_dynamics_audit(
+def validate_workflow_check(
     workflow: RsiDefaultWorkflow,
-    audit: InnerEvidenceAndDynamicsAudit,
+    decision: WorkflowCheckDecision,
     *,
-    has_inner_records: bool,
+    pass1: WorkflowCodeAndCraftAudit | None = None,
+    has_inner_records: bool = False,
     inner_session_directory: Path | None = None,
-) -> InnerEvidenceAndDynamicsAudit:
-    """Require Pass 2 to inspect real inner transcripts, artifacts, or pool databases when inner records exist."""
+) -> WorkflowCheckDecision:
+    """Validate Pass-2 primary inner-record inspection, cross-pass consistency, and stop condition."""
     search_bases: list[Path] = []
     for maybe_base in (
         inner_session_directory,
@@ -235,7 +228,7 @@ def validate_inner_evidence_and_dynamics_audit(
         if maybe_base is not None and maybe_base.exists() and maybe_base not in search_bases:
             search_bases.append(maybe_base)
     verified_records = resolve_existing_checker_paths(
-        audit.inspected_inner_records,
+        decision.inspected_inner_records,
         base_directories=search_bases,
     )
     if has_inner_records and not verified_records:
@@ -250,47 +243,30 @@ def validate_inner_evidence_and_dynamics_audit(
             "Inspect underlying `runtime/harnesses/` transcripts, `lineage.sqlite3`, raw `artifacts/`, "
             "`shared/` harnesses, or candidate workspaces/patches directly."
         )
-    cleaned_defects = [
+
+    cleaned_pass2_defects = [
         defect.strip()
-        for defect in audit.evidence_and_dynamics_defects
+        for defect in decision.evidence_and_dynamics_defects
         if defect and defect.strip()
     ]
-    return audit.model_copy(
-        update={
-            "inspected_inner_records": verified_records
-            or [path.strip() for path in audit.inspected_inner_records if path and path.strip()],
-            "evidence_and_dynamics_defects": cleaned_defects,
-        }
-    )
-
-
-def validate_workflow_check(
-    workflow: RsiDefaultWorkflow,
-    decision: WorkflowCheckDecision,
-    *,
-    pass1: WorkflowCodeAndCraftAudit | None = None,
-    pass2: InnerEvidenceAndDynamicsAudit | None = None,
-) -> WorkflowCheckDecision:
-    """Enforce cross-pass zero-defect invariants and validate `confirmed_stop_condition`."""
     if decision.approved:
-        failed_gates: list[str] = []
+        failed_checks: list[str] = []
         accumulated_defects: list[str] = []
         if pass1 is not None:
             if not pass1.blank_slate_and_three_way_split_clean:
-                failed_gates.append("Pass 1 `blank_slate_and_three_way_split_clean=False`")
+                failed_checks.append("Pass 1 `blank_slate_and_three_way_split_clean=False`")
             if not pass1.optimization_task_agnostic_and_craft_clean:
-                failed_gates.append("Pass 1 `optimization_task_agnostic_and_craft_clean=False`")
+                failed_checks.append("Pass 1 `optimization_task_agnostic_and_craft_clean=False`")
             accumulated_defects.extend(pass1.code_and_prompt_defects)
-        if pass2 is not None:
-            if not pass2.evaluation_workload_parity_verified:
-                failed_gates.append("Pass 2 `evaluation_workload_parity_verified=False`")
-            if not pass2.substantive_velocity_and_synthesis_verified:
-                failed_gates.append("Pass 2 `substantive_velocity_and_synthesis_verified=False`")
-            accumulated_defects.extend(pass2.evidence_and_dynamics_defects)
-        if failed_gates or accumulated_defects:
+        if not decision.evaluation_workload_parity_verified:
+            failed_checks.append("Pass 2 `evaluation_workload_parity_verified=False`")
+        if not decision.substantive_velocity_and_synthesis_verified:
+            failed_checks.append("Pass 2 `substantive_velocity_and_synthesis_verified=False`")
+        accumulated_defects.extend(cleaned_pass2_defects)
+        if failed_checks or accumulated_defects:
             raise ToolError(
-                "Cannot approve (`approved=True`) when Pass 1 or Pass 2 failed gates or recorded defects "
-                f"(failed_gates={failed_gates}, defects={accumulated_defects}). Set `approved=False` and "
+                "Cannot approve (`approved=True`) while Pass 1 or Pass 2 reported failed checks or defects "
+                f"(failed={failed_checks}, defects={accumulated_defects}). Set `approved=False` and "
                 "return actionable rework instructions to `Supervisor`."
             )
 
@@ -313,7 +289,13 @@ def validate_workflow_check(
             )
     return decision.model_copy(
         update={
+            "inspected_inner_records": verified_records
+            or [path.strip() for path in decision.inspected_inner_records if path and path.strip()],
+            "evidence_and_dynamics_defects": cleaned_pass2_defects,
             "reason": decision.reason.strip(),
+            "followup_notes": [
+                item.strip() for item in decision.followup_notes if item and item.strip()
+            ],
             "confirmed_stop_condition": clean_stop,
         }
     )

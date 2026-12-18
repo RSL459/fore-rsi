@@ -33,7 +33,7 @@ uv tool install --python 3.13 -e .
 | `src/forersi/ui/tui/` | 终端工作区编排，以及基于 Textual 的 `Work progress` 界面（探索图、团队拓扑、概览、成本、消息空间与知识库）。 |
 | `src/forersi/utils/` | 跨工作流命名空间的分层 Jinja2 提示词模板渲染（`prompt_renderer.py`）、原子安全文件写入（`paths.py`）与跨平台进程生命周期工具（`process.py`）。 |
 | `terminal/` | 内置 Rust 终端复用器与工作区服务端（`terminal/vendor/` 存放上游第三方 crate 与补丁）。 |
-| `docs/`、`tasks/` | 用户与开发者文档（`guide`、`cli`、`workflows`、`code-style`、`ci-cd`）与示例任务。 |
+| `docs/`、`tasks/` | 用户与开发者文档（`guide`、`cli`、`workflows`、`code-style`、`code-review`、`ci-cd`）与示例任务。 |
 
 ## 代码与文档规范
 
@@ -55,16 +55,12 @@ pre-commit install
 pre-commit run --all-files
 ```
 
-钩子会检查 YAML/JSON/TOML 格式、私钥残留、合并冲突、GitHub Actions 工作流（`actionlint`）、Python 语法、`ruff check`、覆盖 macOS、Linux、Windows 三平台的 `ty check` 静态类型检查与 `python -m forersi.workflows.maintain.craft_audit --strict` 代码与文档规范校验，并对 `terminal/Cargo.toml` 执行 `cargo fmt --check` 以及三平台目标的 `cargo clippy --tests -D warnings`，在单台开发机上即可拦住跨平台类型与条件编译问题。
+钩子会检查 YAML/JSON/TOML 格式、私钥残留、合并冲突、GitHub Actions 工作流（`actionlint`）、Python 语法、`ruff check`、覆盖 macOS、Linux、Windows 三平台的 `ty check` 静态类型检查与 `python scripts/verify_local.py --hygiene-only` 仓库卫生校验，并对 `terminal/Cargo.toml` 执行 `cargo fmt --check` 以及三平台目标的 `cargo clippy --tests -D warnings`，在单台开发机上即可拦住跨平台类型与条件编译问题。
 
-随后构建 wheel 包，在与 CI 一致的仓库外隔离环境中跑通端到端验证，并实际运行本次改动涉及的命令或工作流路径：
+随后可直接运行本地一键验证脚本（与 CI 一致：执行 `pre-commit --all-files`、构建 wheel 包、`twine check --strict`、在仓库外隔离环境跑通 `scripts/verify_e2e.py`，并自动清理临时构建目录）：
 
 ```bash
-forersi --help
-forersi --version
-uv build --wheel --out-dir dist
-uvx twine check --strict dist/*.whl
-(cd /tmp && uv run --isolated --no-project --python 3.13 --with "$OLDPWD"/dist/*.whl python -P "$OLDPWD/scripts/verify_e2e.py")
+uv run --no-sync python scripts/verify_local.py
 ```
 
 请在 Pull Request 描述中如实填写执行过的命令与结果。命令行参考见 [docs/cli_zh.md](docs/cli_zh.md)，端到端验证与 CI/CD 说明见 [docs/ci-cd_zh.md](docs/ci-cd_zh.md)。
@@ -85,9 +81,9 @@ uv build
 
 外部贡献者请从个人 fork 提交 Pull Request。拥有主仓库写权限的维护者可为每个 Pull Request 建立一个短期分支，不要额外创建中转或刷检查用的临时分支，合并或关闭后及时删除源分支。
 
-描述格式请使用 [中文 PR 模板](.github/PULL_REQUEST_TEMPLATE_zh.md) 或 [英文 PR 模板](.github/PULL_REQUEST_TEMPLATE.md)，保留 `TLDR`、`目的` 和 `验证` 并删去无关章节。每个 Pull Request 只做一件事，把改动动机与实现做法分开写清楚。若改动涉及公开 SDK 接口、CLI 参数、会话存储结构、角色生命周期或常驻 CI 任务，请先开 Issue 或标题为 `[Proposal] RFC: <简短标题>` 的提案与维护者对齐。
+描述格式请使用 [中文 PR 模板](.github/PULL_REQUEST_TEMPLATE_zh.md) 或 [英文 PR 模板](.github/PULL_REQUEST_TEMPLATE.md)，保留 `TLDR`、`目的` 和 `验证` 并删去无关章节。每个 Pull Request 只做一件事，把改动动机与实现做法分开写清楚。若改动涉及公开 SDK 接口、CLI 参数、会话存储结构、角色生命周期或常驻 CI 任务，请先开 Issue 或标题为 `[Proposal] RFC: <简短标题>` 的提案与维护者先沟通一致。
 
-尚未准备好接受完整评审时，请先设为草稿状态。提交者需对所提交的全部代码负责（包括 AI 辅助生成的代码）：请逐行核对改动内容、确认许可证合规，并在验证一栏只写实际跑过的命令、环境与结果，不贴大段原始日志。
+尚未准备好接受完整评审时，请先设为草稿状态。提交者需对所提交的全部代码负责（包括 AI 辅助生成的代码）：在提交或评审 Pull Request 前，请按 [docs/code-review_zh.md](docs/code-review_zh.md) 执行第一性原理自我审查与四轮深度审查，逐行核对改动内容、确认许可证合规，并在验证一栏只写实际跑过的命令、环境与结果，不贴大段原始日志。
 
 ## 分支与提交信息
 

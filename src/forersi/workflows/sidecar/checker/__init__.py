@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the ForeRSI project
 
-"""Built-in `sidecar-checker` workflow for adversarial candidate verification and blind audit sign-off."""
+"""Built-in `sidecar-checker` workflow for isolated blind candidate verification and audit sign-off."""
 
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -14,7 +14,6 @@ if TYPE_CHECKING:
         ReferenceCheckDecision,
         TaskStopConfirmation,
     )
-    from .agents.verifier.tools import VerificationProbeDecision
     from .attach import ATTACHED_SIDECAR_NAME, AttachedCheckerSidecar
     from .workflow import SidecarCheckerWorkflow
 
@@ -32,7 +31,6 @@ __all__ = [
     "ReferenceCheckDecision",
     "SidecarCheckerWorkflow",
     "TaskStopConfirmation",
-    "VerificationProbeDecision",
 ]
 
 
@@ -46,10 +44,6 @@ def __getattr__(name: str) -> object:
         from . import attach
 
         return getattr(attach, name)
-    if name == "VerificationProbeDecision":
-        from .agents.verifier.tools import VerificationProbeDecision
-
-        return VerificationProbeDecision
     if name in (
         "PublicationCandidateSpec",
         "PublicationCheck",

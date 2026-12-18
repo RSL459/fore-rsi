@@ -66,7 +66,6 @@ def create_agent_runtime(
     agent_name: str,
     tool_mcp_host: ToolMcpHost,
     tools: Sequence[AgentTool],
-    full_filesystem_access: bool = False,
     extra_directories: Sequence[Path] = (),
 ) -> AgentRuntime:
     """Construct the configured native runtime for one workflow agent without starting its pane.
@@ -83,7 +82,6 @@ def create_agent_runtime(
         agent_name=agent_name,
         tool_mcp_host=tool_mcp_host,
         tools=tools,
-        full_filesystem_access=full_filesystem_access,
         extra_directories=extra_directories,
     )
 

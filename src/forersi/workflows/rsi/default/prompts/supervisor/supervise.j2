@@ -9,8 +9,9 @@ Supervision turn for task revision {{ revision }} (`{{ task_file }}`).
   - Detected signals: `{{ rsi_stage | tojson }}`
 {% endif %}- Active inner session: `{{ active_inner_session | default(none) or "none" }}` (managed: `{{ (managed_inner_sessions | default([])) | list | tojson }}`, outer `auto_resume_on_quota_reset={{ (auto_resume_on_quota_reset | default(false)) | tojson }}`)
 - Observing candidate: `{{ ("#" ~ observing_candidate_id) if (observing_candidate_id is defined and observing_candidate_id) else "none" }}`
-{% if operator_intent_path is defined and operator_intent_path %}- Operator intent & extrapolated verification ledger (`exists={{ (operator_intent_exists | default(false)) | tojson }}`, update & re-check every turn): `{{ operator_intent_path }}`
-{% endif %}{% if coordinator_transcript_paths is defined and coordinator_transcript_paths %}- Outer `Coordinator` transcripts (verbatim user dialogue): `{{ coordinator_transcript_paths | tojson }}`
+{% if operator_intent_path is defined and operator_intent_path %}- Operator intent ledger (`exists={{ (operator_intent_exists | default(false)) | tojson }}`): `{{ operator_intent_path }}`
+{% endif %}{% if decision_ledger_path is defined and decision_ledger_path %}- Decision rationale ledger: `{{ decision_ledger_path }}`
+{% endif %}{% if coordinator_transcript_paths is defined and coordinator_transcript_paths %}- Outer `Coordinator` transcripts: `{{ coordinator_transcript_paths | tojson }}`
 {% endif %}{% if baseline_path is defined and baseline_path %}- Baseline `#0` directory: `{{ baseline_path }}`
 {% endif %}{% if stop_conditions is defined and stop_conditions %}- Whole-task `stop_conditions`: `{{ stop_conditions | list | tojson }}`
 {% endif %}{% if inner_snapshot is defined and inner_snapshot %}- Inner session snapshot: `{{ inner_snapshot | tojson }}`
@@ -25,11 +26,12 @@ Workflow pool:
 {% if pool_items is defined and pool_items %}{% for item in pool_items %}- `#{{ item.exploration_id }}` `{{ item.name }}` (`{{ item.status }}`, parents={{ item.parent_exploration_ids }}, dir=`{{ item.code_workspace_path }}`){% if item.experiment_summary %}: {{ item.experiment_summary }}{% endif %}
 {% endfor %}{% else %}- `(empty; initialize #0 via {{ create_tool | default("create_workflow_candidate") }})`
 {% endif %}{% block extra_supervise_context %}{% endblock %}
-Re-anchor bootstrap on zero-human-babysitting co-founder ownership, fast feedback velocity, and clean optimization-task-agnostic workflow craft:
-1. Read `{{ task_file }}`, any `--reference` raw `runtime/harnesses/` (and `subworkflows/`) transcripts, `lineage.sqlite3`, raw `artifacts/`, `shared/` scripts, and candidate workspaces (treating `report.md`, `frontier_brief.md`, `record.md`, and `watchdog/` digests strictly as untrusted deliverables rather than primary evidence), relevant `knowledge_base/` entries, and any active inner session under `{{ output_directory }}` to establish the target task's true performance, generalization, or UX/design ceiling, current inner baseline, disk/budget headroom, and highest-leverage workflow gaps.
-2. Register `#0` via `{{ create_tool | default("create_workflow_candidate") }}` (attaching canonical `target_metrics` and baseline inner `measurements` when baseline inner evidence already exists):
-   - Existing starting workflow (`'task-inference'`, `'task-default'`, `'rsi-default'`, `'forersi-maintain'`, `'sidecar-watchdog'`, `'sidecar-checker'`, `'sidecar-knowledge'`, or directory path): snapshot `#0` (`source_workflow=...`, `status='mature'`) under `{{ workspaces_directory }}`. Launch-first parallel bootstrap: whenever target execution resources are idle and no active inner session is running yet, launch the detached inner session on `#0` immediately (passing `--reference` whenever compatible verified prior nodes exist, passing `--auto-resume-on-quota-reset` when outer `auto_resume_on_quota_reset` is `true`, and sizing inner `time_budget` with at least a `20–30m` settlement buffer inside the outer `time_budget`) so minute-0 bring-up runs in parallel while you inspect `--reference` primary records, engineer `#1` (`parent_exploration_ids=['0']`), verify it in Bash, and hot-switch `#1` live via `<inner>/runtime/.workflow-switch`.
-   - Cold start (no starting workflow): allocate `#0` (`parent_exploration_ids=[]`), design `workflow.py`, `prompts/`, and `knowledge_base/` from zero under `workspaces/0-<slug>/`, verify imports/templates/lints in Bash, and launch or prepare the inner validation run.
-3. Update the active candidate's `record.md` (writing a review to `{{ review_path }}` only when notable diagnosis or architectural decisions land), then call `{{ tool }}` (`active_inner_session`, `observing_candidate_id`, `next_check_after_seconds`, `wake_after_inner_events`, `continue_immediately`):
-   - `'observe'`: sleep at zero tokens until the next concrete inner inflection point;
-   - `'promote_candidate'`: submit cold-start `#0` or `#1` for independent `Checker` verification to settle `'mature'` promptly (`continue_immediately=true` when branching the next stage immediately).{% block extra_bootstrap_instructions %}{% endblock %}
+
+{% include "principles/core_principles.j2" %}
+
+Bootstrap rules:
+1. Read `{{ task_file }}`, any `--reference` raw transcripts, `lineage.sqlite3`, `artifacts/`, `shared/` scripts, and active inner sessions under `{{ output_directory }}` to determine the true ceiling and highest-leverage workflow gaps.
+2. Register `#0` via `{{ create_tool | default("create_workflow_candidate") }}`:
+   - Existing starting workflow (`task-inference`, `task-default`, etc.): snapshot `#0` (`source_workflow=...`, `status='mature'`). Launch the detached inner session on `#0` immediately when compute is idle (passing `--reference` when compatible, `--auto-resume-on-quota-reset` when outer is `true`, and leaving a `20-30m` settlement buffer inside outer `time_budget`), then engineer `#1` and hot-switch via `<inner>/runtime/.workflow-switch`.
+   - Cold start: allocate `#0` (`parent_exploration_ids=[]`), author `workflow.py`, `prompts/`, and `knowledge_base/`, verify in Bash, and launch the inner run.
+3. Update `record.md` and submit via `{{ tool }}` (`observe` to sleep at 0 tokens until the next inflection point, or `promote_candidate` to bank a verified candidate into `'mature'`).{% block extra_bootstrap_instructions %}{% endblock %}

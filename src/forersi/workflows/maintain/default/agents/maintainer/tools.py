@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the ForeRSI project
 
-"""Transactional worktree allocation and multi-step turn schemas for `MaintainerAgent`."""
+"""Transactional worktree allocation and adaptive 3-stage turn schemas for `MaintainerAgent`."""
 
 from __future__ import annotations
 
@@ -19,6 +19,10 @@ from forersi.workflow_runtimes.exploration_pool import (
     ExplorationItem,
     ExplorationSubmission,
 )
+from forersi.workflow_runtimes.hygiene import (
+    check_workflow_hygiene,
+    find_stray_build_artifacts,
+)
 from forersi.workflow_runtimes.session_monitor import filter_non_report_primary_paths
 from forersi.workflow_runtimes.types import RequiredText
 from forersi.workflow_runtimes.workspace_provisioning import (
@@ -26,36 +30,23 @@ from forersi.workflow_runtimes.workspace_provisioning import (
     provision_workspace_checkout,
     resolve_git_common_dir,
 )
-from forersi.workflows.maintain.craft_audit import (
-    audit_fore_rsi_craft,
-    find_stray_build_artifacts,
-)
 
 if TYPE_CHECKING:
     from ...workflow import ForersiMaintainWorkflow
     from .agent import MaintainerAgent
 
 __all__ = [
-    "BlankSlateDesignPlan",
-    "CraftAndSymmetrySelfAudit",
-    "HistoryAndImpactAudit",
     "MaintenanceAction",
-    "MaintenanceDeepIssueExcavation",
     "MaintenanceMode",
+    "MaintenanceScope",
     "MaintenanceTurnDecision",
-    "ModuleArchitectureSelfAudit",
-    "WorktreeImplementationReport",
-    "WorktreeVerificationReport",
+    "ScopeAndDesignPlan",
+    "WorktreeExecutionAndAudit",
     "commit_maintenance_turn",
     "create_maintenance_candidate",
     "resolve_active_maintainer_worktree",
-    "validate_blank_slate_plan",
-    "validate_craft_and_symmetry_self_audit",
-    "validate_history_and_impact_audit",
-    "validate_maintenance_deep_issue_excavation",
-    "validate_module_architecture_self_audit",
-    "validate_worktree_implementation_report",
-    "validate_worktree_verification_report",
+    "validate_scope_and_design_plan",
+    "validate_worktree_execution_and_audit",
 ]
 
 SLUG_CLEAN_RE = re.compile(r"[^a-z0-9]+")
@@ -65,6 +56,7 @@ REMOTE_PR_COMMAND_RE = re.compile(
 )
 
 type MaintenanceMode = Literal["evolve", "audit", "review_pr"]
+type MaintenanceScope = Literal["small_local", "major_structural"]
 type MaintenanceAction = Literal[
     "continue_iteration",
     "retire_candidate",
@@ -73,131 +65,66 @@ type MaintenanceAction = Literal[
 ]
 
 
-class HistoryAndImpactAudit(BaseModel):
-    """Step-1 pre-edit archaeology (`git log -S/-L`, CI, `--reference`) and live symmetric Impact audit."""
+class ScopeAndDesignPlan(BaseModel):
+    """Stage-1 primary archaeology, canary sweep, scope classification, and 3-route blank-slate plan."""
 
     model_config = ConfigDict(extra="forbid")
-    tool_name: ClassVar[str] = "submit_history_and_impact_audit"
+    tool_name: ClassVar[str] = "submit_scope_and_design_plan"
 
     mode: MaintenanceMode = Field(
+        description="'evolve' for code/workflow/doc edits, 'audit' for read-only discovery, or 'review_pr' for PR review."
+    )
+    scope: MaintenanceScope = Field(
+        default="major_structural",
         description=(
-            "'evolve' when discovering issues, polishing built-in workflows, consolidating `knowledge_base/`/tools, "
-            "or refining ForeRSI code; 'audit' for read-only proactive problem discovery across `outputs/` trajectories "
-            "and the repository; 'review_pr' when reviewing an existing PR."
-        )
+            "'small_local' for isolated <=2-file fixes outside runtime/workflows/prompts/terminal/packaging; "
+            "'major_structural' for cross-module, workflow, prompt, UI, CLI, terminal, or PR changes "
+            "(triggers a brief fresh-context pre-edit Socratic challenge)."
+        ),
     )
     repository_root: RequiredText = Field(
         description="Absolute path of the ForeRSI Git repository root."
     )
-    inspected_files_and_logs: list[str] = Field(
+    inspected_primary_paths: list[str] = Field(
         default_factory=list,
-        description="Complete files, `--reference` transcripts, or `git log` commands inspected in Step 1.",
+        description="Real source modules, `git log` outputs, `--reference` transcripts, or `upstream_graduation.md` paths read.",
     )
-    historical_invariants_to_preserve: RequiredText = Field(
-        description="Concrete OS, harness, lifecycle, numerical, or UX invariants uncovered from `git log` and docs."
+    historical_invariants: RequiredText = Field(
+        description="Concrete OS, harness, lifecycle, or UX invariants uncovered from `git log` and docs to keep intact."
     )
-    symmetric_paths_to_sweep: list[str] = Field(
+    symmetric_surfaces: list[str] = Field(
         default_factory=list,
-        description="All sibling lifecycle/view/harness/OS/language surfaces that must stay consistent.",
+        description="Sibling lifecycle, view, harness, OS, packaging, and EN/ZH surfaces to sweep together.",
     )
-    initial_issues_found: list[str] = Field(
-        default_factory=list,
-        description="Every concrete bug, regression, task-bias leak, or craft defect uncovered in Step 1 (any entry triggers deep excavation).",
-    )
-
-
-class MaintenanceDeepIssueExcavation(BaseModel):
-    """Dedicated deep-sweep step triggered whenever ANY defect, PR finding, or Checker/user correction is present."""
-
-    model_config = ConfigDict(extra="forbid")
-    tool_name: ClassVar[str] = "submit_maintenance_deep_issue_excavation"
-
-    additional_inspected_files: list[str] = Field(
-        default_factory=list,
-        description="Absolute paths of initial drafts, untouched sibling modules, prompts, or docs audited during this deep sweep.",
-    )
-    earlier_missed_issues: list[str] = Field(
-        default_factory=list,
-        description="Sibling or earlier-draft defects uncovered across the codebase by treating the initial issue as a canary.",
-    )
-    deeper_root_cause: RequiredText = Field(
+    design_and_routes: RequiredText = Field(
         description=(
-            "Underlying architectural, lifecycle, or process root cause explaining why earlier "
-            "design/review passes missed this class of issue and what first-principles workflow, "
-            "prompt, or deterministic runtime invariant prevents the entire class going forward."
-        ),
-    )
-    unified_fix_surfaces: list[str] = Field(
-        default_factory=list,
-        description="Complete set of modules, prompts, schemas, tests, and docs to resolve together in one clean cut.",
-    )
-
-
-class BlankSlateDesignPlan(BaseModel):
-    """Step-3 principle-guided blank-slate design, 3-route comparison, and deletion plan."""
-
-    model_config = ConfigDict(extra="forbid")
-    tool_name: ClassVar[str] = "submit_blank_slate_design_plan"
-
-    motivation_and_premise_valid: bool = Field(
-        description="True when the problem is real, reachable, and solved at the single owning boundary."
-    )
-    user_intent_and_protected_invariants: RequiredText = Field(
-        description=(
-            "Expansion of the terse user request into the full underlying goal, every implied "
-            "symmetric sibling surface, and every existing safety, review, or runtime protection "
-            "that MUST remain intact rather than being accidentally deleted or weakened."
-        )
-    )
-    routes_compared_and_forward_simulation: RequiredText = Field(
-        description=(
-            "Explicit comparison of Route A (upstream state/data dissolution eliminating extra commands "
-            "or wrappers), Route B (agent autonomy via primary context/tools/authority instead of rigid "
-            "thresholds, scoring formulas, timers, or static keyword scanners), and Route C (additive "
-            "deterministic plumbing), plus a 2-step forward simulation over long runs and unrelated tasks."
-        )
-    )
-    historical_designs_and_pitfalls_checked: RequiredText = Field(
-        description=(
-            "Concrete check of both (a) historical design invariants protected by every touched/deleted "
-            "path (`git log -S/-L`, PR rationale, subclass/hot-switch/3-OS/4-harness boundaries) and "
-            "(b) previously falsified pitfalls (`outputs/` postmortems, archived workflows, reverted PRs, "
-            "`meta-knowledge/`) plus 6-month scalability/multi-objective readiness."
-        )
-    )
-    owning_modules_and_directory_plan: RequiredText = Field(
-        description=(
-            "Exact single-owner directory/module placement, anti-monolith decomposition of any "
-            "multi-responsibility god-files (Python sub-modules or Rust `<module>/{mod.rs,...}`), "
-            "cross-layer deduplication of shared parsers/state-machine helpers, top-down ordering, "
-            "and public `__all__` boundaries."
+            "First-principles design comparing Route A (upstream dissolution), Route B (agent autonomy), "
+            "and Route C (deterministic boundary), including single-owner module boundaries and any sibling "
+            "defects uncovered by canary sweep."
         )
     )
     superseded_paths_to_delete: list[str] = Field(
         default_factory=list,
-        description="Legacy shims, parallel branches, dead helpers, or redundant micro-tests verified safe to delete in the same cut.",
+        description="Superseded files, shims, dead helpers, or stale paths to delete in the same cut.",
     )
     verification_plan: list[str] = Field(
         default_factory=list,
-        description="Exact local formatter, linter, 3-OS typecheck, Rust/native test, packaging, and coarse-grained E2E commands to run.",
+        description="Concrete local checks (`scripts/verify_local.py`, `pre-commit`, Rust/wheel/E2E commands) to run.",
     )
     requires_new_worktree_execution: bool = Field(
         default=True,
-        description=(
-            "True when worktree edits, PR checkout, or local gate execution are still needed; "
-            "False only when an already-`mature` candidate worktree satisfies the entire plan and the session is ready for `finish`."
-        ),
+        description="False only when an already-`mature` candidate worktree already satisfies the goal for `finish`.",
     )
 
 
-class WorktreeImplementationReport(BaseModel):
-    """Step-4 isolated Git worktree implementation or PR checkout report before self-audit and gates."""
+class WorktreeExecutionAndAudit(BaseModel):
+    """Stage-2 isolated Git worktree implementation, full-module dead-code subtraction, and verification report."""
 
     model_config = ConfigDict(extra="forbid")
-    tool_name: ClassVar[str] = "submit_worktree_implementation_report"
+    tool_name: ClassVar[str] = "submit_worktree_execution_and_audit"
 
     candidate_id: RequiredText = Field(
-        description="Candidate `#ID` allocated via `create_maintenance_candidate` whose isolated worktree holds the change or PR checkout."
+        description="Candidate `#ID` allocated via `create_maintenance_candidate` holding the worktree or PR checkout."
     )
     touched_or_reviewed_files: list[str] = Field(
         default_factory=list,
@@ -205,126 +132,34 @@ class WorktreeImplementationReport(BaseModel):
     )
     deleted_paths: list[str] = Field(
         default_factory=list,
-        description="Superseded files, shims, or ghost directories deleted inside the candidate worktree.",
+        description="Superseded files, shims, or ghost directories deleted inside the worktree.",
     )
-    implementation_summary: RequiredText = Field(
-        description="Plain-language summary of the blank-slate edits and deletions (or checked-out PR files) completed in Step 4."
-    )
-
-
-class ModuleArchitectureSelfAudit(BaseModel):
-    """Step-5 full-module reading, dead-code subtraction, and single-owner architecture self-audit."""
-
-    model_config = ConfigDict(extra="forbid")
-    tool_name: ClassVar[str] = "submit_module_architecture_self_audit"
-
-    inspected_complete_modules: list[str] = Field(
+    complete_modules_read: list[str] = Field(
         default_factory=list,
-        description="Complete modified/added/owning files read end to end inside the candidate worktree during Step 5.",
-    )
-    dead_and_redundant_code_cleanup_check: RequiredText = Field(
-        description=(
-            "Repo-wide `rg` caller trace across every touched, replaced, or newly added class, "
-            "function, field, attribute, constant, `__all__` export, prompt variable, i18n key, "
-            "and branch, confirming zero dead/unread fields or functions, zero superseded helpers "
-            "kept alive only by `__all__` or old tests, and zero helpers duplicating an existing "
-            "owning module."
-        )
-    )
-    single_owner_decomposition_check: RequiredText = Field(
-        description=(
-            "Verification by reading the full execution flow that multi-responsibility god-files are "
-            "split along single state/decision ownership (Python sub-modules or Rust "
-            "`<module>/{mod.rs,...}`), shared parsers/cycle-runners/UI chrome live in one single "
-            "owner, and zero mechanical helper fragmentation, 1-line forwarding shells, parallel "
-            "mutable `dict`s, reverse `TYPE_CHECKING` host callbacks, or cross-module storage "
-            "mutations exist."
-        )
-    )
-    top_down_order_and_contracts_check: RequiredText = Field(
-        description=(
-            "Verification across touched Python and Rust files that primary state-owning classes and "
-            "public entry functions sit on screen 1 ahead of stage helpers, all names are complete "
-            "and unabbreviated (zero `_foo`, zero `sdir`/`wg`/`cur`/`hb`), and multi-stage flows "
-            "carry code-aligned ASCII diagrams."
-        )
-    )
-    unresolved_architecture_defects: list[str] = Field(
-        default_factory=list,
-        description=(
-            "Remaining structural, dead-code, or modularity defects (`[]` in `evolve` mode after "
-            "fixing every flaw in place; concrete target findings in `audit` or `review_pr` mode)."
-        ),
-    )
-
-
-class CraftAndSymmetrySelfAudit(BaseModel):
-    """Step-6 mandatory 5-dimension command-backed self-audit executed before local test gates."""
-
-    model_config = ConfigDict(extra="forbid")
-    tool_name: ClassVar[str] = "submit_craft_and_symmetry_self_audit"
-
-    inspection_commands_run: list[str] = Field(
-        default_factory=list,
-        description="Actual `rg`, `git diff`, or file-inspection commands run across the candidate worktree during Step 6.",
-    )
-    blank_slate_and_directory_audit: RequiredText = Field(
-        description=(
-            "Findings confirming single-owner directory placement, anti-monolith module decomposition "
-            "(zero multi-responsibility god-file accumulation or duplicated parsers/cycle-runners/chrome "
-            "blocks), assimilation of any evolved overlay workflows into first-party modules without overlay "
-            "wrappers, `validate_knowledge_tree(..., source='builtin')` cleanliness on touched `knowledge_base/` "
-            "trees, zero shims/monkey-patches/dead code, and zero `__pycache__` ghost folders."
-        )
-    )
-    symmetric_and_cross_platform_audit: RequiredText = Field(
-        description="Findings across `run/attach/standby/resume/hot-switch`, `active/dormant`, `horizontal/vertical`, 4 harnesses, 3 OSes, and packaging manifests."
-    )
-    optimization_task_agnosticism_audit: RequiredText = Field(
-        description="Findings confirming general runtime, TUI, and workflows hold across `inference`, `design`, and `Kaggle` with zero single-task leakage."
-    )
-    code_style_and_docstrings_audit: RequiredText = Field(
-        description="Findings confirming unabbreviated names, zero `_foo` helpers, top-down ordering, Apache-2.0 SPDX headers, ASCII flow docstrings, and query/mutation separation."
-    )
-    ui_copy_and_bilingual_docs_audit: RequiredText = Field(
-        description="Findings confirming proportional jolt-free UI, zero defensive micro-print, zero banned buzzwords, zero `**` bold in Markdown docs, and native `*.md` + `*_zh.md` sync."
-    )
-    unresolved_defects: list[str] = Field(
-        default_factory=list,
-        description=(
-            "Remaining defects uncovered in Step 6 (`[]` in `evolve` mode after fixing every hit in place; "
-            "concrete repository/trajectory/PR findings in read-only `audit` or `review_pr` mode)."
-        ),
-    )
-
-
-class WorktreeVerificationReport(BaseModel):
-    """Step-7 full local verification gate execution and remote-PR authorization report."""
-
-    model_config = ConfigDict(extra="forbid")
-    tool_name: ClassVar[str] = "submit_worktree_verification_report"
-
-    candidate_id: RequiredText = Field(
-        description="Candidate `#ID` allocated via `create_maintenance_candidate` whose isolated worktree holds the change or PR checkout."
+        description="Complete modified/owning modules read end to end during dead-code subtraction and style review.",
     )
     commands_executed: list[str] = Field(
         default_factory=list,
-        description="Actual local verification commands executed inside the candidate worktree.",
+        description="Actual local check commands executed inside the candidate worktree.",
     )
-    all_local_gates_passed: bool = Field(
-        description="True only when every required lint, typecheck, native test, and E2E check passed locally."
+    local_verification_passed: bool = Field(
+        description="True only when every required lint, 3-OS typecheck, repo hygiene, packaging, and E2E check passed."
     )
     remote_pr_action_taken: str | None = Field(
         default=None,
-        description="Null when strictly local; otherwise exact authorized `gh pr` / `git push` action performed.",
+        description="Null when strictly local; otherwise the exact authorized `git push` / `gh pr` action taken.",
+    )
+    unresolved_defects: list[str] = Field(
+        default_factory=list,
+        description="Remaining defects (`[]` in `evolve` mode after fixing all hits; concrete findings in `audit`/`review_pr`).",
     )
     summary_of_evidence: RequiredText = Field(
-        description="Plain-language summary of code changes or PR findings and primary verification outcomes."
+        description="Concise summary of blank-slate changes, subtracted dead paths, symmetry sweep, and check outcomes."
     )
 
 
 class MaintenanceTurnDecision(BaseModel):
-    """Step-8 final settlement decision for this `Maintainer` cycle."""
+    """Stage-3 final settlement decision for this `Maintainer` cycle."""
 
     model_config = ConfigDict(extra="forbid")
     tool_name: ClassVar[str] = "submit_maintenance_turn"
@@ -341,7 +176,7 @@ class MaintenanceTurnDecision(BaseModel):
         description="Optional absolute path of the Markdown review written for this cycle.",
     )
     analysis_summary: RequiredText = Field(
-        description="Plain-language summary of what changed or was reviewed, why it holds, and local validation proof."
+        description="Plain-language summary of what changed or was reviewed, why it holds, and verification proof."
     )
     experiment_summary: str | None = Field(
         default=None,
@@ -349,14 +184,11 @@ class MaintenanceTurnDecision(BaseModel):
     )
     confirmed_stop_condition: str | None = Field(
         default=None,
-        description="Exact string from `constraints.stop_conditions` when `action='promote_candidate'` or `action='finish'` satisfies one.",
+        description="Exact string from `constraints.stop_conditions` when `promote_candidate` or `finish` satisfies one.",
     )
     finalize_session: bool = Field(
         default=False,
-        description=(
-            "When `True` on `action='promote_candidate'`, conclude the maintenance session immediately "
-            "once four-pass blind `Checker` approves this candidate into `'mature'`."
-        ),
+        description="When True on `promote_candidate`, conclude the session once blind `Checker` approves this candidate.",
     )
 
 
@@ -530,11 +362,163 @@ async def create_maintenance_candidate(
     }
 
 
+def validate_scope_and_design_plan(
+    maintainer: MaintainerAgent,
+    plan: ScopeAndDesignPlan,
+) -> ScopeAndDesignPlan:
+    """Verify Stage-1 repository root, real primary paths, symmetric sweep, and verification plan."""
+    repository_root = resolve_git_repository_root(Path(plan.repository_root))
+    maintainer.workflow.checkpoint.repository_root = str(repository_root)
+    maintainer.workflow.checkpoint.active_mode = plan.mode
+    cleaned_inspected = [
+        entry.strip() for entry in plan.inspected_primary_paths if entry and entry.strip()
+    ]
+    if not cleaned_inspected:
+        raise ToolError(
+            "Inspect real target modules, `git log -S/-L`, or `--reference` transcripts firsthand "
+            "and list them in `inspected_primary_paths`."
+        )
+    if not filter_non_report_primary_paths(cleaned_inspected):
+        raise ToolError(
+            "`inspected_primary_paths` lists only derived summary reports (`report.md`, `record.md`, "
+            "or `watchdog/` reviews); inspect underlying source modules, `git log`, or raw transcripts."
+        )
+    cleaned_surfaces = [
+        surface.strip() for surface in plan.symmetric_surfaces if surface and surface.strip()
+    ]
+    if not cleaned_surfaces:
+        raise ToolError("List the symmetric sibling surfaces affected in `symmetric_surfaces`.")
+    cleaned_verification = [cmd.strip() for cmd in plan.verification_plan if cmd and cmd.strip()]
+    if not cleaned_verification:
+        raise ToolError("Specify concrete local verification commands in `verification_plan`.")
+    if not plan.requires_new_worktree_execution:
+        has_mature_derived = any(
+            pool_item.exploration_id != BASELINE_ID and pool_item.status == "mature"
+            for pool_item in maintainer.workflow.exploration_pool.list()
+        )
+        if not has_mature_derived:
+            raise ToolError(
+                "`requires_new_worktree_execution=False` is valid only after a derived candidate "
+                "worktree is already `'mature'`."
+            )
+    return plan.model_copy(
+        update={
+            "repository_root": str(repository_root),
+            "inspected_primary_paths": cleaned_inspected,
+            "symmetric_surfaces": cleaned_surfaces,
+            "verification_plan": cleaned_verification,
+        }
+    )
+
+
+def validate_worktree_execution_and_audit(
+    maintainer: MaintainerAgent,
+    report: WorktreeExecutionAndAudit,
+) -> WorktreeExecutionAndAudit:
+    """Verify Stage-2 candidate worktree edits, mechanical hygiene, clean tree, and PR auth."""
+    workflow = maintainer.workflow
+    candidate_id = report.candidate_id.strip().lstrip("#")
+    if candidate_id == BASELINE_ID:
+        raise ToolError(
+            "Allocate a dedicated candidate worktree `#1+` via `create_maintenance_candidate`."
+        )
+    candidate_item = require_maintenance_candidate_item(workflow, candidate_id)
+    if (
+        not candidate_item.code_workspace_path
+        or not Path(candidate_item.code_workspace_path).is_dir()
+    ):
+        raise ToolError(f"Candidate #{candidate_id} worktree directory is missing on disk.")
+    worktree_base = Path(candidate_item.code_workspace_path).resolve()
+
+    cleaned_touched = resolve_worktree_paths(
+        report.touched_or_reviewed_files,
+        worktree_base=worktree_base,
+        label="Touched/reviewed path",
+    )
+    cleaned_deleted = [path.strip() for path in report.deleted_paths if path and path.strip()]
+    if not cleaned_touched and not cleaned_deleted:
+        raise ToolError(
+            "Record the real files modified, added, reviewed, or deleted "
+            "(`touched_or_reviewed_files` / `deleted_paths`)."
+        )
+    cleaned_modules = resolve_worktree_paths(
+        report.complete_modules_read,
+        worktree_base=worktree_base,
+        label="Complete module read",
+    )
+    if not cleaned_modules or not filter_non_report_primary_paths(cleaned_modules):
+        raise ToolError(
+            "Read complete modified/owning source modules end to end during Stage 2 and list them "
+            "in `complete_modules_read`."
+        )
+    cleaned_commands = [cmd.strip() for cmd in report.commands_executed if cmd and cmd.strip()]
+    if not cleaned_commands:
+        raise ToolError(
+            "Execute and record concrete local verification commands in `commands_executed`."
+        )
+    cleaned_defects = [d.strip() for d in report.unresolved_defects if d and d.strip()]
+
+    active_mode = (
+        maintainer.current_plan.mode
+        if maintainer.current_plan is not None
+        else workflow.checkpoint.active_mode
+    )
+    if active_mode == "evolve" and not cleaned_defects:
+        deleted_targets = [
+            *(
+                maintainer.current_plan.superseded_paths_to_delete
+                if maintainer.current_plan is not None
+                else ()
+            ),
+            *cleaned_deleted,
+        ]
+        hygiene_report = check_workflow_hygiene(
+            worktree_base,
+            target_paths=cleaned_touched or cleaned_modules,
+            expected_deleted_paths=deleted_targets,
+        )
+        if hygiene_report.violations:
+            raise ToolError(
+                "Mechanical hygiene checks failed "
+                f"{list(hygiene_report.violations)}; fix them in place inside `{worktree_base}`."
+            )
+    if active_mode == "evolve" and report.local_verification_passed:
+        stray_artifacts = find_stray_build_artifacts(worktree_base)
+        if stray_artifacts:
+            raise ToolError(
+                "Remove temporary packaging/build artifacts before submitting green verification "
+                f"({stray_artifacts})."
+            )
+
+    if not workflow.checkpoint.allow_remote_pr_actions:
+        unauthorized_command = next(
+            (command for command in cleaned_commands if REMOTE_PR_COMMAND_RE.search(command)),
+            None,
+        )
+        if report.remote_pr_action_taken or unauthorized_command is not None:
+            raise ToolError(
+                "Remote `git push` / `gh pr` actions are NOT authorized (`allow_remote_pr_actions=False`). "
+                "Keep all commits and verification strictly local until explicitly authorized."
+            )
+
+    maintainer.active_candidate_id = candidate_id
+    return report.model_copy(
+        update={
+            "candidate_id": candidate_id,
+            "touched_or_reviewed_files": cleaned_touched,
+            "deleted_paths": cleaned_deleted,
+            "complete_modules_read": cleaned_modules,
+            "commands_executed": cleaned_commands,
+            "unresolved_defects": cleaned_defects,
+        }
+    )
+
+
 def commit_maintenance_turn(
     maintainer: MaintainerAgent,
     decision: MaintenanceTurnDecision,
 ) -> MaintenanceTurnDecision:
-    """Validate final Step-8 turn settlement before retiring or invoking four-pass blind `Checker`."""
+    """Validate final Stage-3 turn settlement before retiring or invoking blind `Checker`."""
     workflow = maintainer.workflow
     clean_candidate_id = (
         decision.candidate_id.strip().lstrip("#")
@@ -551,76 +535,52 @@ def commit_maintenance_turn(
             )
         if decision.action == "promote_candidate":
             active_mode = (
-                maintainer.current_audit.mode
-                if maintainer.current_audit is not None
+                maintainer.current_plan.mode
+                if maintainer.current_plan is not None
                 else workflow.checkpoint.active_mode
             )
             if active_mode == "evolve":
-                if (
-                    maintainer.current_verification is not None
-                    and not maintainer.current_verification.all_local_gates_passed
-                ):
+                execution = maintainer.current_execution
+                if execution is not None and not execution.local_verification_passed:
                     raise ToolError(
                         "Cannot promote candidate to `mature` in `evolve` mode while "
-                        "`all_local_gates_passed` is False; fix failing local checks first or use `continue_iteration`."
+                        "`local_verification_passed` is False; fix local checks or use `continue_iteration`."
                     )
-                if (
-                    maintainer.current_architecture_audit is not None
-                    and maintainer.current_architecture_audit.unresolved_architecture_defects
-                ):
+                if execution is not None and execution.unresolved_defects:
                     raise ToolError(
-                        "Cannot promote candidate in `evolve` mode while Step-5 "
-                        "`unresolved_architecture_defects` remain "
-                        f"({maintainer.current_architecture_audit.unresolved_architecture_defects}); "
-                        "fix them in place or use `continue_iteration`."
-                    )
-                if (
-                    maintainer.current_craft_audit is not None
-                    and maintainer.current_craft_audit.unresolved_defects
-                ):
-                    raise ToolError(
-                        "Cannot promote candidate in `evolve` mode while Step-6 `unresolved_defects` "
-                        f"remain ({maintainer.current_craft_audit.unresolved_defects}); fix them in place "
-                        "or use `continue_iteration`."
+                        "Cannot promote candidate in `evolve` mode while `unresolved_defects` remain "
+                        f"({execution.unresolved_defects}); fix them or use `continue_iteration`."
                     )
                 if (
                     candidate_item.code_workspace_path
                     and Path(candidate_item.code_workspace_path).is_dir()
                 ):
-                    touched_targets = (
-                        maintainer.current_implementation.touched_or_reviewed_files
-                        if maintainer.current_implementation is not None
-                        else None
-                    )
+                    worktree_path = Path(candidate_item.code_workspace_path)
                     deleted_targets = [
                         *(
                             maintainer.current_plan.superseded_paths_to_delete
                             if maintainer.current_plan is not None
                             else ()
                         ),
-                        *(
-                            maintainer.current_implementation.deleted_paths
-                            if maintainer.current_implementation is not None
-                            else ()
-                        ),
+                        *(execution.deleted_paths if execution is not None else ()),
                     ]
-                    craft_report = audit_fore_rsi_craft(
-                        Path(candidate_item.code_workspace_path),
-                        target_paths=touched_targets,
+                    hygiene_report = check_workflow_hygiene(
+                        worktree_path,
+                        target_paths=(
+                            execution.touched_or_reviewed_files if execution is not None else None
+                        ),
                         expected_deleted_paths=deleted_targets,
                     )
-                    if craft_report.hard_violations:
+                    if hygiene_report.violations:
                         raise ToolError(
-                            "Cannot promote candidate to `mature` in `evolve` mode; deterministic "
-                            f"`craft_audit` violations remain: {list(craft_report.hard_violations)}"
+                            "Cannot promote candidate in `evolve` mode; mechanical hygiene "
+                            f"violations remain: {list(hygiene_report.violations)}"
                         )
-                    stray_artifacts = find_stray_build_artifacts(
-                        Path(candidate_item.code_workspace_path)
-                    )
+                    stray_artifacts = find_stray_build_artifacts(worktree_path)
                     if stray_artifacts:
                         raise ToolError(
-                            "Cannot promote candidate to `mature` while temporary packaging/build "
-                            f"artifacts remain in the worktree ({stray_artifacts}); remove them first."
+                            "Cannot promote candidate while temporary build artifacts remain "
+                            f"({stray_artifacts}); remove them first."
                         )
     elif decision.action == "finish":
         mature_derived = [
@@ -630,8 +590,8 @@ def commit_maintenance_turn(
         ]
         if not mature_derived:
             raise ToolError(
-                "Promote at least one verified candidate or PR review report to `mature` via "
-                "`promote_candidate` (audited by four-pass blind `Checker`) before calling `finish`."
+                "Promote at least one verified candidate or review report to `mature` via "
+                "`promote_candidate` before calling `finish`."
             )
         if clean_candidate_id:
             chosen_item = require_maintenance_candidate_item(workflow, clean_candidate_id)
@@ -682,365 +642,11 @@ def commit_maintenance_turn(
     )
 
 
-def validate_history_and_impact_audit(
-    maintainer: MaintainerAgent,
-    audit: HistoryAndImpactAudit,
-) -> HistoryAndImpactAudit:
-    """Verify Step-1 repository root and required pre-edit history/symmetric-path evidence."""
-    repository_root = resolve_git_repository_root(Path(audit.repository_root))
-    maintainer.workflow.checkpoint.repository_root = str(repository_root)
-    maintainer.workflow.checkpoint.active_mode = audit.mode
-    cleaned_inspected = [
-        entry.strip() for entry in audit.inspected_files_and_logs if entry and entry.strip()
-    ]
-    if not cleaned_inspected:
-        raise ToolError(
-            "Inspect real target modules, `git log -S/-L` history, or `--reference` transcripts "
-            "firsthand and list them in `inspected_files_and_logs`."
-        )
-    if not filter_non_report_primary_paths(cleaned_inspected):
-        raise ToolError(
-            "`inspected_files_and_logs` lists only derived summary reports (`report.md`, "
-            "`frontier_brief.md`, `record.md`, `experiment_report.md`, or `watchdog/` digests). "
-            "Inspect underlying repository source modules, `git log -S/-L`, raw `runtime/harnesses/` "
-            "transcripts, `lineage.sqlite3`, or raw `artifacts/` directly."
-        )
-    if not audit.symmetric_paths_to_sweep:
-        raise ToolError(
-            "List the symmetric sibling surfaces (`symmetric_paths_to_sweep`) affected by this change or PR."
-        )
-    cleaned_issues = [
-        issue.strip() for issue in audit.initial_issues_found if issue and issue.strip()
-    ]
-    return audit.model_copy(
-        update={
-            "repository_root": str(repository_root),
-            "initial_issues_found": cleaned_issues,
-        }
-    )
-
-
-def validate_maintenance_deep_issue_excavation(
-    maintainer: MaintainerAgent,
-    excavation: MaintenanceDeepIssueExcavation,
-) -> MaintenanceDeepIssueExcavation:
-    """Verify Step-2 deep-sweep inspected real files on disk and listed unified fix surfaces."""
-    repository_base = (
-        Path(maintainer.workflow.checkpoint.repository_root)
-        if maintainer.workflow.checkpoint.repository_root
-        else Path.cwd()
-    )
-    cleaned_paths: list[str] = []
-    for raw_path in excavation.additional_inspected_files:
-        candidate_path = raw_path.strip()
-        if not candidate_path:
-            continue
-        resolved = Path(candidate_path).expanduser()
-        if not resolved.is_absolute():
-            resolved = (repository_base / resolved).resolve()
-        if not resolved.exists():
-            raise ToolError(
-                f"Inspected path `{candidate_path}` does not exist on disk; read real repository "
-                "modules, prompts, or docs and pass their actual paths."
-            )
-        cleaned_paths.append(str(resolved))
-    if not cleaned_paths:
-        raise ToolError(
-            "`additional_inspected_files` is empty: read untouched sibling modules, initial drafts, "
-            "or docs on disk to uncover missed issues before planning the fix."
-        )
-    if not filter_non_report_primary_paths(cleaned_paths):
-        raise ToolError(
-            "`additional_inspected_files` lists only derived summary reports; inspect underlying "
-            "repository modules, prompts, raw transcripts, or artifacts directly."
-        )
-    cleaned_surfaces = [
-        surface.strip()
-        for surface in excavation.unified_fix_surfaces
-        if surface and surface.strip()
-    ]
-    if not cleaned_surfaces:
-        raise ToolError(
-            "List all files and symmetric surfaces to resolve together in `unified_fix_surfaces`."
-        )
-    cleaned_missed = [
-        issue.strip() for issue in excavation.earlier_missed_issues if issue and issue.strip()
-    ]
-    return excavation.model_copy(
-        update={
-            "additional_inspected_files": cleaned_paths,
-            "earlier_missed_issues": cleaned_missed,
-            "unified_fix_surfaces": cleaned_surfaces,
-        }
-    )
-
-
-def validate_blank_slate_plan(
-    maintainer: MaintainerAgent,
-    plan: BlankSlateDesignPlan,
-) -> BlankSlateDesignPlan:
-    """Ensure Step-3 plan includes concrete local verification commands and valid finish skipping."""
-    if not plan.verification_plan:
-        raise ToolError("Specify concrete local verification commands in `verification_plan`.")
-    if not plan.requires_new_worktree_execution:
-        has_mature_derived = any(
-            pool_item.exploration_id != BASELINE_ID and pool_item.status == "mature"
-            for pool_item in maintainer.workflow.exploration_pool.list()
-        )
-        if not has_mature_derived:
-            raise ToolError(
-                "`requires_new_worktree_execution=False` is only valid after at least one derived "
-                "candidate worktree has been promoted to `'mature'`."
-            )
-    return plan
-
-
-def validate_worktree_implementation_report(
-    maintainer: MaintainerAgent,
-    report: WorktreeImplementationReport,
-) -> WorktreeImplementationReport:
-    """Verify Step-4 candidate worktree allocation and real touched/deleted file paths."""
-    workflow = maintainer.workflow
-    candidate_id = report.candidate_id.strip().lstrip("#")
-    if candidate_id == BASELINE_ID:
-        raise ToolError(
-            "Allocate a dedicated candidate worktree `#1+` via `create_maintenance_candidate` in Step 4."
-        )
-    candidate_item = require_maintenance_candidate_item(workflow, candidate_id)
-    if (
-        not candidate_item.code_workspace_path
-        or not Path(candidate_item.code_workspace_path).is_dir()
-    ):
-        raise ToolError(f"Candidate #{candidate_id} worktree directory is missing on disk.")
-    worktree_base = Path(candidate_item.code_workspace_path).resolve()
-    cleaned_touched: list[str] = []
-    for raw_path in report.touched_or_reviewed_files:
-        cleaned = raw_path.strip()
-        if not cleaned:
-            continue
-        resolved = Path(cleaned).expanduser()
-        if not resolved.is_absolute():
-            resolved = (worktree_base / resolved).resolve()
-        if not resolved.exists():
-            raise ToolError(
-                f"Touched/reviewed path `{cleaned}` does not exist in worktree `{worktree_base}` "
-                "(place deleted files in `deleted_paths`)."
-            )
-        cleaned_touched.append(str(resolved))
-    cleaned_deleted = [path.strip() for path in report.deleted_paths if path and path.strip()]
-    if not cleaned_touched and not cleaned_deleted:
-        raise ToolError(
-            "Record the real files modified, added, reviewed, or deleted in Step 4 "
-            "(`touched_or_reviewed_files` / `deleted_paths`)."
-        )
-    maintainer.active_candidate_id = candidate_id
-    return report.model_copy(
-        update={
-            "candidate_id": candidate_id,
-            "touched_or_reviewed_files": cleaned_touched,
-            "deleted_paths": cleaned_deleted,
-        }
-    )
-
-
-def validate_module_architecture_self_audit(
-    maintainer: MaintainerAgent,
-    architecture_audit: ModuleArchitectureSelfAudit,
-) -> ModuleArchitectureSelfAudit:
-    """Enforce full-module reading and zero deterministic hygiene violations in Step 5."""
-    workflow = maintainer.workflow
-    active_mode = (
-        maintainer.current_audit.mode
-        if maintainer.current_audit is not None
-        else workflow.checkpoint.active_mode
-    )
-    worktree_root = resolve_active_maintainer_worktree(maintainer)
-    cleaned_modules: list[str] = []
-    for raw_path in architecture_audit.inspected_complete_modules:
-        cleaned = raw_path.strip()
-        if not cleaned:
-            continue
-        candidate_path = Path(cleaned).expanduser()
-        if not candidate_path.is_absolute():
-            candidate_path = (worktree_root / candidate_path).resolve()
-        if not candidate_path.exists():
-            raise ToolError(
-                f"Inspected module `{cleaned}` does not exist inside `{worktree_root}`; "
-                "read actual worktree modules end to end in Step 5."
-            )
-        cleaned_modules.append(str(candidate_path))
-    if not cleaned_modules:
-        raise ToolError(
-            "Step 5 requires reading complete touched/owning modules end to end; record them in "
-            "`inspected_complete_modules`."
-        )
-    if not filter_non_report_primary_paths(cleaned_modules):
-        raise ToolError(
-            "`inspected_complete_modules` lists only derived summary reports (`record.md` / `report.md`); "
-            "read the actual worktree source modules, templates, or repository docs end to end."
-        )
-
-    cleaned_defects = [
-        defect.strip()
-        for defect in architecture_audit.unresolved_architecture_defects
-        if defect and defect.strip()
-    ]
-    if active_mode == "evolve":
-        touched_targets = (
-            maintainer.current_implementation.touched_or_reviewed_files
-            if maintainer.current_implementation is not None
-            else cleaned_modules
-        )
-        deleted_targets = [
-            *(
-                maintainer.current_plan.superseded_paths_to_delete
-                if maintainer.current_plan is not None
-                else ()
-            ),
-            *(
-                maintainer.current_implementation.deleted_paths
-                if maintainer.current_implementation is not None
-                else ()
-            ),
-        ]
-        craft_report = audit_fore_rsi_craft(
-            worktree_root,
-            target_paths=touched_targets,
-            expected_deleted_paths=deleted_targets,
-        )
-        if craft_report.hard_violations and not cleaned_defects:
-            raise ToolError(
-                "Deterministic `craft_audit` detected hard violations in the candidate worktree "
-                f"({list(craft_report.hard_violations)}); fix them in place inside `{worktree_root}` "
-                "before submitting clean Step-5 architecture audit."
-            )
-    return architecture_audit.model_copy(
-        update={
-            "inspected_complete_modules": cleaned_modules,
-            "unresolved_architecture_defects": cleaned_defects,
-        }
-    )
-
-
-def validate_craft_and_symmetry_self_audit(
-    maintainer: MaintainerAgent,
-    craft_audit: CraftAndSymmetrySelfAudit,
-) -> CraftAndSymmetrySelfAudit:
-    """Require concrete search commands and zero deterministic `craft_audit` violations in Step 6."""
-    workflow = maintainer.workflow
-    active_mode = (
-        maintainer.current_audit.mode
-        if maintainer.current_audit is not None
-        else workflow.checkpoint.active_mode
-    )
-    cleaned_commands = [
-        command.strip()
-        for command in craft_audit.inspection_commands_run
-        if command and command.strip()
-    ]
-    if not cleaned_commands:
-        raise ToolError(
-            "Run concrete `rg`, `craft_audit`, `git status/diff`, and full-file checks across all "
-            "dimensions in Step 6 and list them in `inspection_commands_run`."
-        )
-    cleaned_unresolved = [
-        defect.strip() for defect in craft_audit.unresolved_defects if defect and defect.strip()
-    ]
-    if active_mode == "evolve" and not cleaned_unresolved:
-        worktree_root = resolve_active_maintainer_worktree(maintainer)
-        touched_targets = (
-            maintainer.current_implementation.touched_or_reviewed_files
-            if maintainer.current_implementation is not None
-            else None
-        )
-        if touched_targets or maintainer.current_implementation is not None:
-            deleted_targets = [
-                *(
-                    maintainer.current_plan.superseded_paths_to_delete
-                    if maintainer.current_plan is not None
-                    else ()
-                ),
-                *(
-                    maintainer.current_implementation.deleted_paths
-                    if maintainer.current_implementation is not None
-                    else ()
-                ),
-            ]
-            report = audit_fore_rsi_craft(
-                worktree_root,
-                target_paths=touched_targets,
-                expected_deleted_paths=deleted_targets,
-            )
-            if report.hard_violations:
-                raise ToolError(
-                    "Deterministic `craft_audit` failed in Step 6 with hard violations "
-                    f"{list(report.hard_violations)}; fix them in place inside `{worktree_root}` "
-                    "before marking `unresolved_defects=[]`."
-                )
-    return craft_audit.model_copy(
-        update={
-            "inspection_commands_run": cleaned_commands,
-            "unresolved_defects": cleaned_unresolved,
-        }
-    )
-
-
-def validate_worktree_verification_report(
-    maintainer: MaintainerAgent,
-    report: WorktreeVerificationReport,
-) -> WorktreeVerificationReport:
-    """Verify Step-7 candidate worktree existence, local gates, and remote-PR authorization."""
-    workflow = maintainer.workflow
-    candidate_id = report.candidate_id.strip().lstrip("#")
-    candidate_item = require_maintenance_candidate_item(workflow, candidate_id)
-    if candidate_id == BASELINE_ID:
-        raise ToolError(
-            "Allocate a dedicated candidate worktree `#1+` via `create_maintenance_candidate` in Step 4."
-        )
-    if (
-        not candidate_item.code_workspace_path
-        or not Path(candidate_item.code_workspace_path).is_dir()
-    ):
-        raise ToolError(f"Candidate #{candidate_id} worktree directory is missing on disk.")
-    if not report.commands_executed:
-        raise ToolError(
-            "Execute and record actual local verification commands in `commands_executed`."
-        )
-    active_mode = (
-        maintainer.current_audit.mode
-        if maintainer.current_audit is not None
-        else workflow.checkpoint.active_mode
-    )
-    if active_mode == "evolve" and report.all_local_gates_passed:
-        stray_artifacts = find_stray_build_artifacts(Path(candidate_item.code_workspace_path))
-        if stray_artifacts:
-            raise ToolError(
-                "Remove temporary packaging/build artifacts before submitting Step-7 green "
-                f"verification ({stray_artifacts})."
-            )
-    if not workflow.checkpoint.allow_remote_pr_actions:
-        unauthorized_command = next(
-            (
-                command
-                for command in report.commands_executed
-                if REMOTE_PR_COMMAND_RE.search(command)
-            ),
-            None,
-        )
-        if report.remote_pr_action_taken or unauthorized_command is not None:
-            raise ToolError(
-                "Remote `git push` / `gh pr` actions are NOT authorized (`allow_remote_pr_actions=False`). "
-                "Keep all commits and verification strictly local until the user explicitly authorizes PR actions."
-            )
-    maintainer.active_candidate_id = candidate_id
-    return report.model_copy(update={"candidate_id": candidate_id})
-
-
 def resolve_active_maintainer_worktree(maintainer: MaintainerAgent) -> Path:
     """Resolve the active candidate worktree directory (or fallback repository root) on disk."""
     candidate_id = (
-        maintainer.current_implementation.candidate_id
-        if maintainer.current_implementation is not None
+        maintainer.current_execution.candidate_id
+        if maintainer.current_execution is not None
         else maintainer.active_candidate_id
     )
     if candidate_id:
@@ -1055,6 +661,30 @@ def resolve_active_maintainer_worktree(maintainer: MaintainerAgent) -> Path:
         if repo_path.is_dir():
             return repo_path
     return Path.cwd().resolve()
+
+
+def resolve_worktree_paths(
+    raw_paths: list[str],
+    *,
+    worktree_base: Path,
+    label: str,
+) -> list[str]:
+    """Validate and resolve relative or absolute existing file paths against `worktree_base`."""
+    resolved_list: list[str] = []
+    for raw_path in raw_paths:
+        cleaned = raw_path.strip()
+        if not cleaned:
+            continue
+        candidate = Path(cleaned).expanduser()
+        if not candidate.is_absolute():
+            candidate = (worktree_base / candidate).resolve()
+        if not candidate.exists():
+            raise ToolError(
+                f"{label} `{cleaned}` does not exist inside `{worktree_base}` "
+                "(place deleted files in `deleted_paths`)."
+            )
+        resolved_list.append(str(candidate))
+    return resolved_list
 
 
 def resolve_git_repository_root(candidate_path: Path) -> Path:

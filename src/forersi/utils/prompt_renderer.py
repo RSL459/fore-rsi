@@ -80,6 +80,9 @@ def build_prompt_environment(search_dirs: Sequence[str | Path]):
         if builtin_prompts.is_dir():
             loader = FileSystemLoader(builtin_prompts)
             prefixed[decl.workflow_name] = loader
+    principles_dir = Path(__file__).resolve().parent.parent / "workflows" / "principles"
+    if principles_dir.is_dir():
+        prefixed["principles"] = FileSystemLoader(principles_dir)
     environment = Environment(
         loader=ChoiceLoader([FileSystemLoader(paths), PrefixLoader(prefixed)]),
         undefined=StrictUndefined,

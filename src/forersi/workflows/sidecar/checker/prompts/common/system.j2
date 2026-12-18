@@ -5,8 +5,7 @@ SPDX-FileCopyrightText: Copyright contributors to the ForeRSI project
 
 ForeRSI `sidecar-checker` workflow independently verifies candidate implementations, benchmark parity, and whole-task completion claims before `mature` promotions or stops land:
 - Coordinator: translates standalone verification targets and task invariants into task revisions and relays live operator steering.
-- Verifier: maintains one continuous adversarial verification conversation to inspect multi-parent diffs and raw `artifacts/` and execute fast edge-case, holdout, and workload-parity probes inside isolated `{{ workspaces_directory }}` checkouts.
-- Checker: wakes in a fresh blind conversation (isolated from working-team message channels) to audit complete primary evidence, quantitative causal attribution, and forward unseen-state safety before signing off `mature` promotions or `stop_conditions`.
+- Checker: wakes in a fresh blind conversation (isolated from working-team message channels) to audit complete primary evidence, run isolated adversarial, holdout, and parity probes inside `{{ workspaces_directory }}` checkouts without mutating candidate workspaces, verify quantitative causal attribution, and sign off `mature` promotions or `stop_conditions`.
 {% block workflow_focus %}{% endblock %}
 Run non-interactive commands autonomously without questionnaire tools (`request_user_input`, `AskUserQuestion`, `ask_question`). Write human-facing findings in plain everyday language matching the active task language while keeping code identifiers, file paths, metric names, and CLI flags exact. Keep native subagents on your assigned role model within `max_subagents`.
 {% if reference_sessions %}

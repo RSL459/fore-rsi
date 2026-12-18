@@ -40,7 +40,7 @@ class TaskInferenceWorkflow(TaskDefaultWorkflow):
                              `target_profile.md` + `experiment_runbook.md` on demand
                              --> screen kernels/slices fast (`reference`) --> verify warm-server parity (`valid`)
                              --> synthesize orthogonal `mature` wins into one customized inference codebase
-        sidecar-checker  --> Step-1 isolated `Verifier` probe + Step-2 blind `Checker` batch sign-off
+        sidecar-checker  --> 1-step isolated cross-family blind `Checker` verification & sign-off
         sidecar-watchdog --> zero-idle-token `Auditor` telemetry pulses + blind-checked `Checker` repairs
     """
 

@@ -918,10 +918,11 @@ class AgentScheduler:
     def select_next_agent_to_start(self) -> tuple[AgentCreationRequest, ModelSettings] | None:
         """Return the earliest waiting request whose role/harness/model/effort slot has capacity.
 
-        Ranks eligible free slots by saved-harness affinity first, then cross-family diversity
-        (`request.preferred_exclude_family`), then lowest occupancy ratio (`occupied / limit`) so
-        multi-model role allocations actively interleave across parallel Explorers and Checkers
-        instead of piling onto the first configured slot.
+        Ranks eligible free slots by cross-family diversity (`request.preferred_exclude_family`)
+        first so deliberate cross-family `Checker` rotation wins over same-family saved-harness
+        affinity, then saved-harness affinity (`preferred_harnesses`), then lowest occupancy ratio
+        (`occupied / limit`) so multi-model role allocations actively interleave across parallel
+        Explorers and Checkers instead of piling onto the first configured slot.
         """
         occupied = Counter(self.active_agents.values())
         for request in self.waiting_requests:
@@ -951,8 +952,8 @@ class AgentScheduler:
                 occ_ratio = float(cur) if limit == "unlimited" else (cur / max(1, int(limit)))
                 candidate_key = (
                     zero_limit_penalty,
-                    harness_penalty,
                     family_penalty,
+                    harness_penalty,
                     occ_ratio,
                     cur,
                     slot_idx,

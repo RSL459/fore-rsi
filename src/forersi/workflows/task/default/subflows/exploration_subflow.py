@@ -24,8 +24,12 @@ from typing import TYPE_CHECKING, Literal
 from loguru import logger
 
 from forersi.reporting import BASELINE_ID
-from forersi.workflow_runtimes.base_agent import AgentTransientTurnError
+from forersi.workflow_runtimes.base_agent import (
+    AgentQuotaExhaustedError,
+    AgentTransientTurnError,
+)
 from forersi.workflow_runtimes.exploration_pool import ACTIVE_EXPLORATION_STATUSES
+from forersi.workflow_runtimes.task_pool_workflow import append_decision_ledger_entry
 from forersi.workflow_runtimes.workgroup import Workgroup
 from forersi.workflow_runtimes.workspace_patches import (
     provision_workspace_from_parent,
@@ -36,7 +40,12 @@ from forersi.workflow_runtimes.workspace_provisioning import (
     same_directory,
 )
 
-from ..checkpoint import EXPLORERS_WORKGROUP_NAME, ExperimentQueueHint
+from ..checkpoint import (
+    EXPLORERS_WORKGROUP_NAME,
+    BaselineMeasurementEntry,
+    DeferredPublicationCheckpoint,
+    ExperimentQueueHint,
+)
 from ..workspaces import release_empty_checkout
 from .baseline_lifecycle import (
     broadcast_baseline_notice,
@@ -95,9 +104,10 @@ class ExplorationSubflow(ExplorerPoolBase):
             |                              launch full `explorer-1..K` pool in parallel while `#0` runs
             +-- `experiment_spec` null --> conclude & batch-review `#0` (`mature`)
         [`explorers/explorer-1..K` slot coroutines (`run_slot`)]
-            Priority 1: pop `ready_to_conclude` --> author-preferred continuous session --> `conclude_item`
+            Priority 1: pop ready `pending_baseline_publications` or `ready_to_conclude`
+                        --> author-preferred continuous session --> `conclude_item`
                         (`retry_experiment` / `advance_experiment` stays in same session)
-            Priority 2: continuous warm session --> `select_direction` --> `implement_item`
+            Priority 2: continuous warm session --> `select_direction` (inline `submit_exploration_update`, or `implement_item`)
                         (`has_experiment=True` detaches async; `has_experiment=False` concludes)
     """
 
@@ -109,6 +119,7 @@ class ExplorationSubflow(ExplorerPoolBase):
         self.slots: dict[str, ExplorerSlot] = {}
         self.in_flight_experiments: dict[str, asyncio.Task[None]] = {}
         self.ready_to_conclude: deque[str] = deque()
+        self.pending_baseline_publications: dict[str, DeferredPublicationCheckpoint] = {}
         self.pending_implementation_items: deque[str] = deque()
         self.pending_implementation_feedback: dict[str, str] = {}
         self.pending_continuation_parents: deque[str] = deque()
@@ -179,6 +190,7 @@ class ExplorationSubflow(ExplorerPoolBase):
                             s.awaiting_experiment_id is not None for s in self.slots.values()
                         )
                         and not self.ready_to_conclude
+                        and not self.pending_baseline_publications
                         and not self.has_pending_implementations()
                         and not self.has_continuation_parents()
                         and not self.requested_directions
@@ -246,7 +258,7 @@ class ExplorationSubflow(ExplorerPoolBase):
 
     def enqueue_ready_conclusion(self, item_id: str) -> None:
         """Insert `item_id` into `ready_to_conclude` (baseline `#0` at the head, candidates FIFO)."""
-        if item_id in self.ready_to_conclude:
+        if item_id in self.ready_to_conclude or item_id in self.pending_baseline_publications:
             return
         if any(
             slot.item_id == item_id
@@ -266,6 +278,22 @@ class ExplorationSubflow(ExplorerPoolBase):
         if cand_id is not None:
             self.ready_to_conclude.remove(cand_id)
         return cand_id
+
+    def pop_ready_baseline_publication(
+        self,
+        *,
+        preferred_explorer: str | None = None,
+    ) -> DeferredPublicationCheckpoint | None:
+        """Pop the next deferred `#1+` publication once `#0` settles, preferring its live author."""
+        cand_id = self.next_claimable_baseline_publication_id(
+            preferred_explorer,
+            excluded_ids=set(),
+        )
+        if cand_id is None:
+            return None
+        if not self.baseline_settled and not self.has_active_baseline():
+            self.mark_baseline_settled()
+        return self.pending_baseline_publications.pop(cand_id)
 
     def can_implement_deferred_item(self, item_id: str) -> bool:
         """Return True when `item_id` is an unstarted `exploring` candidate unbound to any active slot."""
@@ -374,10 +402,15 @@ class ExplorationSubflow(ExplorerPoolBase):
         return cand_id, self.pending_implementation_feedback.pop(cand_id, None)
 
     def waiting_author_names(self) -> set[str]:
-        """Return `explorer_name`s whose own settled conclusions or pending implementations are waiting."""
+        """Return `explorer_name`s whose own deferred publications, conclusions, or implementations wait."""
         authors: set[str] = set()
         pool = self.workflow.exploration_pool
-        for cid in (*self.ready_to_conclude, *self.pending_implementation_items):
+        ready_pubs = (
+            tuple(self.pending_baseline_publications)
+            if (self.baseline_settled or not self.has_active_baseline())
+            else ()
+        )
+        for cid in (*ready_pubs, *self.ready_to_conclude, *self.pending_implementation_items):
             with suppress(FileNotFoundError, KeyError):
                 owner = pool.get(cid).explorer_name
                 if owner:
@@ -452,6 +485,10 @@ class ExplorationSubflow(ExplorerPoolBase):
         ignore_pending_implementations: bool = False,
     ) -> NewExplorationRound:
         """Claim the next Priority-2 assignment when no conclusions or backpressure block."""
+        if self.pending_baseline_publications and (
+            self.baseline_settled or not self.has_active_baseline()
+        ):
+            return NewExplorationRound()
         if any(self.can_conclude_item(cid) for cid in self.ready_to_conclude):
             return NewExplorationRound()
         if not self.can_start_new_direction():
@@ -531,8 +568,44 @@ class ExplorationSubflow(ExplorerPoolBase):
     async def execute_slot_round(self, slot: ExplorerSlot) -> RoundDecision:
         """Execute the highest-priority unit of work (`ready_to_conclude` first, else new round)."""
         if slot.stage == "select_direction" or slot.item_id is None:
-            # Priority 1: Immediately conclude any finished experiment from the async pool before
-            # parking surplus slots, so quota downscales never starve already-measured nodes.
+            # Priority 1: Immediately resume deferred `#1+` publications once `#0` settles, or
+            # conclude any finished experiment from the async pool before parking surplus slots,
+            # so quota downscales never starve already-measured nodes.
+            if (
+                slot.direction_feedback is None
+                and (
+                    deferred_pub := self.pop_ready_baseline_publication(
+                        preferred_explorer=slot.explorer_name
+                    )
+                )
+                is not None
+            ):
+                self.stash_round_assignment(slot)
+                slot.enter_publication_review(
+                    deferred_pub.item_id,
+                    required_parent_id=deferred_pub.required_parent_exploration_id,
+                    conclusion=deferred_pub.conclusion,
+                    publish=deferred_pub.publish,
+                    is_finish=deferred_pub.is_finish,
+                    baseline_snapshot=(
+                        tuple(deferred_pub.baseline_snapshot)
+                        if deferred_pub.baseline_snapshot is not None
+                        else None
+                    ),
+                    candidate_measurements_snapshot=(
+                        tuple(deferred_pub.candidate_measurements_snapshot)
+                        if deferred_pub.candidate_measurements_snapshot is not None
+                        else None
+                    ),
+                    candidate_adopted_conditions=(
+                        tuple(deferred_pub.candidate_adopted_conditions)
+                        if deferred_pub.candidate_adopted_conditions is not None
+                        else None
+                    ),
+                )
+                self.workflow.save_checkpoint()
+                return await self.drive_item(slot, deferred_pub.item_id)
+
             if (
                 slot.direction_feedback is None
                 and (ready_id := self.pop_ready_conclusion(preferred_explorer=slot.explorer_name))
@@ -614,11 +687,63 @@ class ExplorationSubflow(ExplorerPoolBase):
                 return selected
             if selected is None:
                 return "task_stopped"
-            # Re-check Priority-1 conclusions and queue backpressure before starting implementation:
-            # `select_direction` already persisted `selected` (`status='exploring'`) in `ExplorationPool`,
-            # so deferring `selected` onto `pending_implementation_items` loses zero research tokens while
-            # preventing settled GPU measurements from starving behind a new coding turn.
             seeded_high = bool(slot.suggested_direction)
+            implemented_in_same_turn = (
+                slot.explorer is not None and slot.explorer.turn_submitted_update_id == selected
+            )
+            if implemented_in_same_turn:
+                assert slot.explorer is not None
+                slot.explorer.turn_submitted_update_id = None
+                slot.required_parent_exploration_id = None
+                slot.suggested_direction = None
+                impl_outcome = await self.finalize_implemented_item(
+                    slot,
+                    selected,
+                    seeded_high=seeded_high,
+                )
+                match impl_outcome:
+                    case ReadyToConclude(initial_feedback=fb):
+                        slot.enter_conclude(selected)
+                        self.workflow.save_checkpoint()
+                        return await self.drive_item(slot, selected, initial_conclude_feedback=fb)
+                    case decision:
+                        await self.reclaim_workspaces_if_needed()
+                        return decision
+            # Re-check Priority-1 publications, conclusions, and queue backpressure before starting
+            # a separate implementation turn when `select_direction` only registered `selected`.
+            if (
+                deferred_pub := self.pop_ready_baseline_publication(
+                    preferred_explorer=slot.explorer_name
+                )
+            ) is not None:
+                slot.required_parent_exploration_id = None
+                slot.suggested_direction = None
+                self.enqueue_pending_implementation(selected, high_priority=seeded_high)
+                slot.enter_publication_review(
+                    deferred_pub.item_id,
+                    required_parent_id=deferred_pub.required_parent_exploration_id,
+                    conclusion=deferred_pub.conclusion,
+                    publish=deferred_pub.publish,
+                    is_finish=deferred_pub.is_finish,
+                    baseline_snapshot=(
+                        tuple(deferred_pub.baseline_snapshot)
+                        if deferred_pub.baseline_snapshot is not None
+                        else None
+                    ),
+                    candidate_measurements_snapshot=(
+                        tuple(deferred_pub.candidate_measurements_snapshot)
+                        if deferred_pub.candidate_measurements_snapshot is not None
+                        else None
+                    ),
+                    candidate_adopted_conditions=(
+                        tuple(deferred_pub.candidate_adopted_conditions)
+                        if deferred_pub.candidate_adopted_conditions is not None
+                        else None
+                    ),
+                )
+                self.workflow.save_checkpoint()
+                self.wake_dispatcher()
+                return await self.drive_item(slot, deferred_pub.item_id)
             if (
                 ready_id := self.pop_ready_conclusion(preferred_explorer=slot.explorer_name)
             ) is not None:
@@ -656,9 +781,11 @@ class ExplorationSubflow(ExplorerPoolBase):
         self,
         slot: ExplorerSlot,
         item_id: str,
+        *,
+        initial_conclude_feedback: str | None = None,
     ) -> RoundDecision:
         """Run coherent `implement -> [async detach | conclude]` or `conclude -> [implement]` steps."""
-        conclude_feedback: str | None = None
+        conclude_feedback: str | None = initial_conclude_feedback
 
         while not self.workflow.task.should_stop:
             if slot.stage == "implement":
@@ -749,6 +876,15 @@ class ExplorationSubflow(ExplorerPoolBase):
                 feedback,
                 assignment.required_parent_exploration_id,
             )
+        except BaseException:
+            if (
+                explorer.current_exploration_item_id is not None
+                and explorer.current_exploration_item_id != BASELINE_ID
+                and explorer.turn_submitted_update_id != explorer.current_exploration_item_id
+                and slot.item_id is None
+            ):
+                slot.enter_implement(explorer.current_exploration_item_id)
+            raise
         finally:
             explorer.unadopted_reflection = None
             had_focus = bool(slot.working_focus)
@@ -766,11 +902,55 @@ class ExplorationSubflow(ExplorerPoolBase):
         if self.workflow.task.should_stop:
             if exploration_item_id is not None:
                 stop = self.workflow.task.stop_decision
+                already_submitted = explorer.turn_submitted_update_id == exploration_item_id
+                explorer.turn_submitted_update_id = None
                 if stop is not None and stop.is_budget_limit:
-                    slot.enter_implement(exploration_item_id)
+                    if already_submitted:
+                        submitted_item = self.workflow.exploration_pool.get(exploration_item_id)
+                        if submitted_item.experiment_spec:
+                            self.workflow.exploration_pool.update(
+                                exploration_item_id, status="queued_for_experiment"
+                            )
+                            exp_subflow = getattr(self.workflow, "experiments", None)
+                            if exp_subflow is not None and (
+                                pending_suggestion or explorer.submitted_evaluation_mode
+                            ):
+                                existing_hint = exp_subflow.restored_hints.get(exploration_item_id)
+                                exp_subflow.restored_hints[exploration_item_id] = (
+                                    ExperimentQueueHint(
+                                        priority=(
+                                            "high"
+                                            if pending_suggestion
+                                            else (
+                                                existing_hint.priority
+                                                if existing_hint is not None
+                                                else "normal"
+                                            )
+                                        ),
+                                        evaluation_mode=(
+                                            explorer.submitted_evaluation_mode
+                                            or (
+                                                existing_hint.evaluation_mode
+                                                if existing_hint is not None
+                                                else None
+                                            )
+                                        ),
+                                    )
+                                )
+                            if exploration_item_id != BASELINE_ID:
+                                slot.awaiting_experiment_id = exploration_item_id
+                            slot.begin_round(NewExplorationRound())
+                        else:
+                            slot.required_parent_exploration_id = None
+                            slot.suggested_direction = None
+                            slot.enter_conclude(exploration_item_id)
+                    else:
+                        slot.required_parent_exploration_id = None
+                        slot.suggested_direction = None
+                        slot.enter_implement(exploration_item_id)
                     self.workflow.save_checkpoint()
-                else:
-                    self.retire_pending_direction(
+                elif not already_submitted:
+                    await self.retire_pending_direction(
                         exploration_item_id,
                         self.workflow.task.stop_reason or "Task stopped.",
                     )
@@ -841,7 +1021,26 @@ class ExplorationSubflow(ExplorerPoolBase):
         if workflow.task.should_stop:
             return "task_stopped"
 
-        item = exploration_pool.get(exploration_item_id)
+        return await self.finalize_implemented_item(
+            slot,
+            exploration_item_id,
+            seeded_high=seeded_high,
+        )
+
+    async def finalize_implemented_item(
+        self,
+        slot: ExplorerSlot,
+        exploration_item_id: str,
+        *,
+        seeded_high: bool = False,
+    ) -> ImplementationOutcome:
+        """Queue a submitted candidate's experiment asynchronously or route unmeasured work to conclude."""
+        workflow = self.workflow
+        if workflow.task.should_stop:
+            return "task_stopped"
+        explorer = slot.explorer
+        assert explorer is not None
+        item = workflow.exploration_pool.get(exploration_item_id)
         if exploration_item_id == BASELINE_ID:
             broadcast_baseline_notice(
                 self,
@@ -904,11 +1103,15 @@ class ExplorationSubflow(ExplorerPoolBase):
                 publish=True if is_baseline else slot.continuation_publish,
                 is_finish=slot.continuation_is_finish,
                 next_round=next_round,
+                baseline_snapshot=slot.continuation_baseline_snapshot,
+                candidate_measurements_snapshot=slot.continuation_candidate_measurements_snapshot,
+                candidate_adopted_conditions=slot.continuation_candidate_adopted_conditions,
             )
             if not isinstance(outcome, tuple):
                 slot.finish_review_attempts = 0
                 return outcome
-            slot.finish_review_attempts += 1
+            if outcome[0] == "rejected":
+                slot.finish_review_attempts += 1
             feedback = outcome[1]
 
         slot.enter_conclude(exploration_item_id)
@@ -921,15 +1124,8 @@ class ExplorationSubflow(ExplorerPoolBase):
                     self.mark_baseline_settled()
                 return "task_stopped"
 
-            slot.concluding_item = True
-            if self.workflow.checker_sidecar is not None:
-                self.workflow.checker_sidecar.notify_concluder_progress()
-            try:
-                decision = await explorer.conclude_exploration(exploration_item_id, feedback)
-            finally:
-                slot.concluding_item = False
-                if self.workflow.checker_sidecar is not None:
-                    self.workflow.checker_sidecar.notify_concluder_progress()
+            baseline_snapshot = None if is_baseline else self.baseline_measurements_snapshot()
+            decision = await explorer.conclude_exploration(exploration_item_id, feedback)
 
             if decision is None:
                 self.finalize_aborted_item(
@@ -962,12 +1158,63 @@ class ExplorationSubflow(ExplorerPoolBase):
             )
             next_round = NewExplorationRound(required_parent_exploration_id=required_parent)
 
-            # Routine non-published conclusions self-retire directly without waking Checker sidecar!
+            # Routine non-published conclusions self-retire directly, EXCEPT high-spend (>20m)
+            # zero-measurement abandonments get one brief cross-family Socratic check first.
             if not is_baseline and not publish and action != "finish":
+                item_snapshot = pool.get(exploration_item_id)
+                started_at = (
+                    item_snapshot.started_at_seconds
+                    if item_snapshot.started_at_seconds is not None
+                    else slot.round_started_at
+                )
+                elapsed_node_s = (
+                    max(0.0, self.workflow.task.elapsed_seconds - started_at)
+                    if started_at is not None
+                    else 0.0
+                )
+                if (
+                    not item_snapshot.measurements
+                    and elapsed_node_s >= 1200.0
+                    and slot.finish_review_attempts == 0
+                    and self.workflow.checker_sidecar is not None
+                ):
+                    rec_path = pool.exploration_record_path(
+                        exploration_item_id, name=item_snapshot.name
+                    )
+                    challenge_note: str | None = None
+                    try:
+                        challenge_note = await self.workflow.checker_sidecar.challenge_member(
+                            explorer,
+                            target_member=explorer.get_full_name(),
+                            trigger_reason=(
+                                f"Explorer spent {int(elapsed_node_s // 60)}m on #{exploration_item_id} "
+                                "and is self-retiring with zero measurements (`publish=False`)"
+                            ),
+                            artifact_paths=(rec_path,),
+                            topics=("eval", "oversight"),
+                            node_ids=(exploration_item_id,),
+                        )
+                    except (AgentQuotaExhaustedError, AgentTransientTurnError) as challenge_err:
+                        logger.warning(
+                            "Skipping advisory self-retirement Socratic challenge on #{}: {}",
+                            exploration_item_id,
+                            challenge_err,
+                        )
+                    if challenge_note:
+                        feedback = challenge_note
+                        slot.finish_review_attempts += 1
+                        continue
                 pool.update(
                     exploration_item_id,
                     record_entry=f"\n**Retired after Explorer self-check:** {conclusion}\n",
                     status="retired",
+                )
+                append_decision_ledger_entry(
+                    self.workflow.session_directory,
+                    candidate_id=exploration_item_id,
+                    title=item_snapshot.name,
+                    outcome="retired",
+                    rationale=conclusion,
                 )
                 slot.consecutive_aborted_rounds = 0
                 slot.rounds_without_progress += 1
@@ -981,6 +1228,12 @@ class ExplorationSubflow(ExplorerPoolBase):
                 self.workflow.save_checkpoint()
                 return resolved_next
 
+            cand_measurements_snapshot = (
+                None if is_baseline else self.item_measurements_snapshot(exploration_item_id)
+            )
+            cand_adopted_snapshot = (
+                None if is_baseline else tuple(pool.get(exploration_item_id).adopted_conditions)
+            )
             outcome = await self.review_publication_or_finish(
                 slot,
                 exploration_item_id,
@@ -988,9 +1241,13 @@ class ExplorationSubflow(ExplorerPoolBase):
                 publish=publish,
                 is_finish=(action == "finish"),
                 next_round=next_round,
+                baseline_snapshot=baseline_snapshot,
+                candidate_measurements_snapshot=cand_measurements_snapshot,
+                candidate_adopted_conditions=cand_adopted_snapshot,
             )
             if isinstance(outcome, tuple):
-                slot.finish_review_attempts += 1
+                if outcome[0] == "rejected":
+                    slot.finish_review_attempts += 1
                 slot.enter_conclude(exploration_item_id)
                 self.workflow.save_checkpoint()
                 feedback = outcome[1]
@@ -1014,7 +1271,10 @@ class ExplorationSubflow(ExplorerPoolBase):
         publish: bool,
         is_finish: bool,
         next_round: NewExplorationRound,
-    ) -> RoundDecision | tuple[Literal["rejected"], str]:
+        baseline_snapshot: tuple[BaselineMeasurementEntry, ...] | None = None,
+        candidate_measurements_snapshot: tuple[BaselineMeasurementEntry, ...] | None = None,
+        candidate_adopted_conditions: tuple[str, ...] | None = None,
+    ) -> RoundDecision | tuple[Literal["rejected", "baseline_revised", "candidate_revised"], str]:
         """Verify `publish=True` or `action='finish'` via `AttachedCheckerSidecar.review_publication`."""
         is_baseline = exploration_item_id == BASELINE_ID
         explorer = slot.explorer
@@ -1027,8 +1287,80 @@ class ExplorationSubflow(ExplorerPoolBase):
             conclusion=conclusion,
             publish=publish,
             is_finish=is_finish,
+            baseline_snapshot=baseline_snapshot,
+            candidate_measurements_snapshot=candidate_measurements_snapshot,
+            candidate_adopted_conditions=candidate_adopted_conditions,
         )
         self.workflow.save_checkpoint()
+        if not is_baseline and (
+            (
+                candidate_measurements_snapshot is not None
+                and self.item_measurements_snapshot(exploration_item_id)
+                != candidate_measurements_snapshot
+            )
+            or (
+                candidate_adopted_conditions is not None
+                and tuple(pool.get(exploration_item_id).adopted_conditions)
+                != candidate_adopted_conditions
+            )
+        ):
+            reason = (
+                f"Candidate #{exploration_item_id}'s measurements or adopted_conditions changed "
+                "after your draft conclusion (e.g., invalidated while parked); re-check its "
+                "current measurements and record before resubmitting."
+            )
+            pool.append_record(
+                exploration_item_id, f"\n**Candidate measurements revised:** {reason}\n"
+            )
+            return ("candidate_revised", reason)
+        if self.needs_settled_baseline_for_publication(
+            exploration_item_id,
+            publish=publish,
+            is_finish=is_finish,
+        ):
+            if not self.baseline_settled and self.has_active_baseline():
+                self.pending_baseline_publications[exploration_item_id] = (
+                    DeferredPublicationCheckpoint(
+                        item_id=exploration_item_id,
+                        conclusion=conclusion,
+                        publish=publish,
+                        is_finish=is_finish,
+                        required_parent_exploration_id=next_round.required_parent_exploration_id,
+                        baseline_snapshot=(
+                            list(baseline_snapshot) if baseline_snapshot is not None else None
+                        ),
+                        candidate_measurements_snapshot=(
+                            list(candidate_measurements_snapshot)
+                            if candidate_measurements_snapshot is not None
+                            else None
+                        ),
+                        candidate_adopted_conditions=(
+                            list(candidate_adopted_conditions)
+                            if candidate_adopted_conditions is not None
+                            else None
+                        ),
+                    )
+                )
+                if self.workflow.task.should_stop:
+                    self.workflow.save_checkpoint()
+                    return "task_stopped"
+                resolved_next = self.claim_next_round_assignment()
+                slot.begin_round(resolved_next)
+                self.workflow.save_checkpoint()
+                self.wake_dispatcher()
+                return resolved_next
+            if not self.baseline_settled:
+                self.mark_baseline_settled()
+            if (
+                baseline_snapshot is not None
+                and self.baseline_measurements_snapshot() != baseline_snapshot
+            ):
+                reason = (
+                    "Baseline #0 was revised and re-measured after your draft conclusion; "
+                    "re-check #0's settled measurements in comparison_catalog and resubmit."
+                )
+                pool.append_record(exploration_item_id, f"\n**Baseline revised:** {reason}\n")
+                return ("baseline_revised", reason)
         assert self.workflow.checker_sidecar is not None
         review, stopped_by_checker = await self.workflow.checker_sidecar.review_publication(
             explorer,
@@ -1067,19 +1399,43 @@ class ExplorationSubflow(ExplorerPoolBase):
         label = (
             "Published mature" if publish else ("Progress" if made_progress else "No new progress")
         )
-        current_status = pool.get(exploration_item_id).status
+        raw_followups = review.get("followup_notes") or ()
+        followup_block = ""
+        if raw_followups:
+            followup_lines = "\n".join(f"- {note}" for note in raw_followups if str(note).strip())
+            if followup_lines:
+                followup_block = f"\n\n**Non-blocking follow-up notes:**\n{followup_lines}\n"
+        record_note = f"\n**{label}:** {reason}\n{followup_block}"
+        settled_item = pool.get(exploration_item_id)
+        current_status = settled_item.status
         if is_baseline:
             if current_status != "mature":
-                pool.append_record(BASELINE_ID, f"\n**{label}:** {reason}\n")
+                pool.append_record(BASELINE_ID, record_note)
                 pool.update(BASELINE_ID, status="mature")
+            append_decision_ledger_entry(
+                self.workflow.session_directory,
+                candidate_id=BASELINE_ID,
+                title=settled_item.name,
+                outcome="promoted",
+                rationale=conclusion,
+                invariant_note=reason,
+            )
             settle_baseline(self, exclude=explorer)
         else:
             if current_status not in ("mature", "retired"):
                 pool.update(
                     exploration_item_id,
-                    record_entry=f"\n**{label}:** {reason}\n",
+                    record_entry=record_note,
                     status="mature" if publish else "retired",
                 )
+            append_decision_ledger_entry(
+                self.workflow.session_directory,
+                candidate_id=exploration_item_id,
+                title=settled_item.name,
+                outcome="promoted" if publish else "retired",
+                rationale=conclusion,
+                invariant_note=reason,
+            )
             if publish or made_progress:
                 slot.rounds_without_progress = 0
             else:
@@ -1294,19 +1650,23 @@ class ExplorationSubflow(ExplorerPoolBase):
             shared_cache=self.workflow.shared_cache,
         )
 
-    def retire_pending_direction(self, exploration_item_id: str, reason: str) -> None:
-        """Retire an unstarted proposal and remove any empty checkout directory it reserved."""
+    async def retire_pending_direction(self, exploration_item_id: str, reason: str) -> None:
+        """Retire an unstarted proposal and reclaim any empty or CoW-provisioned checkout it reserved."""
         exploration_pool = self.workflow.exploration_pool
         item = exploration_pool.get(exploration_item_id)
         if item.status in ("pending_confirmation", "exploring") and item.experiment_result is None:
+            checkout_path = item.code_workspace_path
+            release_empty_checkout(checkout_path, self.workflow.workspaces_directory)
+            checkout_removed = not checkout_path or not Path(checkout_path).exists()
             exploration_pool.update(
                 exploration_item_id,
                 status="retired",
-                code_workspace_path=None,
+                code_workspace_path=None if checkout_removed else checkout_path,
                 branch_stop_reason=reason,
                 record_entry=f"\n**Direction stopped:** {reason}\n",
             )
-            release_empty_checkout(item.code_workspace_path, self.workflow.workspaces_directory)
+            if not checkout_removed:
+                await self.reclaim_workspaces_if_needed()
 
     def finalize_aborted_item(
         self,

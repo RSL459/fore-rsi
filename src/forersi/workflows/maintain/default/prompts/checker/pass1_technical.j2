@@ -1,0 +1,28 @@
+{#
+SPDX-License-Identifier: Apache-2.0
+SPDX-FileCopyrightText: Copyright contributors to the ForeRSI project
+#}
+
+Blind Review Pass 1: First-principles premise, independent reconstruction, adversarial probe, and architecture (`mode={{ maintenance_mode | default("evolve") }}`, `is_finish={{ is_finish | default(false) }}`).
+- Task file: `{{ task_file }}`
+{% if operator_intent_path is defined and operator_intent_path %}- Operator intent ledger: `{{ operator_intent_path }}`
+{% endif %}{% if graduation_paths is defined and graduation_paths %}- Upstream graduation & decision ledgers:
+{% for gp in graduation_paths %}  - `{{ gp }}`
+{% endfor %}{% endif %}{% if coordinator_transcript_paths is defined and coordinator_transcript_paths %}- Coordinator transcript(s): {% for p in coordinator_transcript_paths %}`{{ p }}`{% if not loop.last %}, {% endif %}{% endfor %}
+{% endif %}- Repository root: `{{ repository_root }}` | `allow_remote_pr_actions`: `{{ allow_remote_pr_actions | default(false) }}`
+{% if candidate is defined and candidate %}- Candidate `#{{ candidate.exploration_id }}`: worktree `{{ candidate.code_workspace_path }}`
+{% endif %}{% if report_path is defined and report_path %}- Deliverable report (`audit`/`review_pr` mode): `{{ report_path }}`
+{% endif %}{% if principle_paths is defined and principle_paths %}- Topic standards (read directly):
+{% for p in principle_paths %}  - `{{ p }}`
+{% endfor %}{% endif %}
+
+Actions (zero author narrative provided in `evolve` mode):
+- Inspect `git diff` and read every modified, owning, and caller module completely on disk.
+- Run Pass 0 first: verify the real underlying problem, single natural owner, Route A/B over Route C, and zero gratuitous CLI ceremonies or invented magic caps.
+- Reconstruct independently what mechanism changed (`independent_reconstruction`) and run at least one concrete boundary, failure, or symmetric-path probe (`adversarial_probe_attempted`).
+- Verify `git log -S/-L` invariants, repo-wide dead-code/retired-concept subtraction, 4-harness/3-OS/packaging symmetry, and task-agnosticism (`inference`, `design`, `Kaggle`).
+- Put any real flaw in `blocking_defects`; put non-blocking polish ideas in `followup_notes`.
+
+{% include "principles/core_principles.j2" %}
+
+Submit via `{{ step_tool }}`.

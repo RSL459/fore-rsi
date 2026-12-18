@@ -112,7 +112,6 @@ async def delegate_subagent(
                 model=clean_model,
                 effort=effective_effort,
                 timeout_seconds=float(timeout_seconds),
-                full_filesystem_access=caller.full_filesystem_access,
                 extra_directories=caller.agent_runtime.accessible_directories(),
             )
     except ToolError as error:

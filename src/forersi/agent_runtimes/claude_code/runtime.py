@@ -102,7 +102,6 @@ class ClaudeCodeAgentRuntime(AgentRuntime):
         agent_name: str,
         tool_mcp_host: ToolMcpHost,
         tools: Sequence[AgentTool] = (),
-        full_filesystem_access: bool = False,
         extra_directories: Sequence[Path] = (),
     ) -> None:
         """Mount `/inputs` and `/turn` routes on `self.tool_mcp` and initialize turn queues."""
@@ -113,7 +112,6 @@ class ClaudeCodeAgentRuntime(AgentRuntime):
             agent_name=agent_name,
             tool_mcp_host=tool_mcp_host,
             tools=tools,
-            full_filesystem_access=full_filesystem_access,
             extra_directories=extra_directories,
         )
         self.tool_mcp.custom_route("/inputs", methods=["GET"])(self.open_inputs)
@@ -273,7 +271,7 @@ class ClaudeCodeAgentRuntime(AgentRuntime):
         options = [
             *session_arguments,
             "--permission-mode",
-            self.claude_permission_mode(),
+            "dontAsk",
             *self.claude_add_dir_args(),
             # Plan mode and interactive question forms exit `dontAsk` and stall unattended turns.
             f"--disallowedTools={','.join(disallowed_tools)}",
@@ -363,7 +361,7 @@ class ClaudeCodeAgentRuntime(AgentRuntime):
             "--verbose",
             *session_arguments,
             "--permission-mode",
-            self.claude_permission_mode(),
+            "dontAsk",
             *self.claude_add_dir_args(),
             f"--disallowedTools={','.join(disallowed_tools)}",
             "--name",
@@ -403,6 +401,7 @@ class ClaudeCodeAgentRuntime(AgentRuntime):
                         self.changed.notify_all()
                         return
                     prompt = self.begin_prompt("queue" if self.queue else "steer")
+                    self.awaiting_start_deadline = time.monotonic() + self.START_ACK_TIMEOUT_SECONDS
                     turn_id = f"headless-{uuid4().hex}"
                     self.active_turn = turn_id
                     self.workflow_turn = turn_id
@@ -708,13 +707,6 @@ class ClaudeCodeAgentRuntime(AgentRuntime):
         ):
             self.config_restart_pending = True
 
-    def claude_permission_mode(self) -> str:
-        """Select `bypassPermissions` for full-access roles (unless POSIX root), else `dontAsk`."""
-        is_posix_root = os.name != "nt" and hasattr(os, "geteuid") and os.geteuid() == 0
-        if self.full_filesystem_access and not is_posix_root:
-            return "bypassPermissions"
-        return "dontAsk"
-
     def claude_add_dir_args(self) -> list[str]:
         """Return repeatable `--add-dir <dir>` arguments for all `accessible_directories()`."""
         args: list[str] = []
@@ -728,8 +720,6 @@ class ClaudeCodeAgentRuntime(AgentRuntime):
             "FORERSI_MCP_ADDRESS_FILE": str(self.get_agent_file_path(".mcp-url")),
             "FORERSI_PYTHON": sys.executable,
         }
-        if self.full_filesystem_access:
-            environment["FORERSI_FULL_ACCESS"] = "1"
         if "CLAUDE_CONFIG_DIR" in os.environ:
             environment["CLAUDE_CONFIG_DIR"] = os.environ["CLAUDE_CONFIG_DIR"]
         return environment | self.profile_environment
@@ -854,11 +844,7 @@ class ClaudeCodeAgentRuntime(AgentRuntime):
                 await terminate_ephemeral_tree(process, job)
             return
         async with self.changed:
-            if (
-                self.connected
-                and self.workflow_turn is not None
-                and not self.pending_delivery
-            ):
+            if self.connected and self.workflow_turn is not None and not self.pending_delivery:
                 self.complete_step_requested = True
                 self.changed.notify_all()
 
@@ -1423,15 +1409,10 @@ class ClaudeCodeAgentRuntime(AgentRuntime):
         model: str | None = None,
         effort: ReasoningEffort | None = None,
         timeout_seconds: float | None = DEFAULT_EPHEMERAL_TIMEOUT_SECONDS,
-        full_filesystem_access: bool = False,
         extra_directories: Sequence[Path] = (),
     ) -> EphemeralSubagentResult:
         """Execute `claude -p --output-format json --no-session-persistence`."""
         disallowed = ["EnterPlanMode", "ExitPlanMode", "AskUserQuestion", "Task", "Agent"]
-        is_posix_root = os.name != "nt" and hasattr(os, "geteuid") and os.geteuid() == 0
-        permission_mode = (
-            "bypassPermissions" if full_filesystem_access and not is_posix_root else "dontAsk"
-        )
         add_dir_args: list[str] = []
         for directory in dict.fromkeys(
             Path(item).expanduser().resolve() for item in extra_directories if Path(item).exists()
@@ -1444,7 +1425,7 @@ class ClaudeCodeAgentRuntime(AgentRuntime):
             "json",
             "--no-session-persistence",
             "--permission-mode",
-            permission_mode,
+            "dontAsk",
             *add_dir_args,
             f"--disallowedTools={','.join(disallowed)}",
         ]

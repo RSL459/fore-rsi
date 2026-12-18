@@ -18,4 +18,6 @@ Use the guides below to install ForeRSI, run and steer agent teams, look up comm
 | [Example Tasks](../tasks/README.md) | Runnable tasks covering Kaggle House Prices tabular modeling, SGLang GPU inference optimization, and RSI workflow evolution |
 | [Contributing](../CONTRIBUTING.md) | Editable source installation, pre-commit checks, distribution builds, and pull request workflow |
 | [Code and Documentation Style](code-style.md) | Package boundaries, core-logic-first ordering, function docstrings, ASCII workflow diagrams, and documentation rules |
+| [Code and PR Review](code-review.md) | First-principles Pass 0 scope check and four-pass self-review and pull request review workflow |
+| [Architecture Decisions](architecture-decisions.md) | Living ledger explaining why key ForeRSI mechanisms exist and which past regressions they prevent |
 | [Testing, CI, and CD](ci-cd.md) | End-to-end session verification (`verify_e2e.py`), single-job CI check, and multi-platform wheel/sdist CD pipeline |

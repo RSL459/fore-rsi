@@ -1,0 +1,26 @@
+{#
+SPDX-License-Identifier: Apache-2.0
+SPDX-FileCopyrightText: Copyright contributors to the ForeRSI project
+#}
+
+Blind RSI Checker Pass 2/2 (Inner Primary Evidence, Parity, Velocity & Final Verdict) for task revision {{ revision }} (`{{ task_file }}`).
+- Audit target: `{{ "session finish" if (is_finish is defined and is_finish) else (("candidate #" ~ candidate.exploration_id ~ " (" ~ candidate.name ~ ")") if (candidate is defined and candidate) else "workflow candidate") }}`
+{% if pass1 is defined and pass1 %}- Pass-1 summary: `blank_slate_clean={{ (pass1.blank_slate_and_three_way_split_clean | default(true)) | tojson }}`, `task_agnostic_clean={{ (pass1.optimization_task_agnostic_and_craft_clean | default(true)) | tojson }}`, `defects={{ (pass1.code_and_prompt_defects | default([])) | tojson }}`
+{% endif %}- Active inner session: `{{ (active_inner_session | default(none)) or "none" }}`{% if output_directory is defined and output_directory %} (output root: `{{ output_directory }}`){% endif %}
+{% if managed_inner_sessions is defined and managed_inner_sessions %}- Managed inner sessions: `{{ managed_inner_sessions | list | tojson }}`
+{% endif %}{% if candidate_inner_sessions is defined and candidate_inner_sessions %}- Candidate inner-session bindings (`#id -> [sessions]`): `{{ candidate_inner_sessions | tojson }}`
+{% endif %}{% if spend_telemetry is defined and spend_telemetry %}- Outer + inner spend telemetry: `{{ spend_telemetry | tojson }}`
+{% endif %}{% if proposed_measurements is defined and proposed_measurements %}- Proposed workflow measurements (verify directly against raw inner `artifacts/`): `{{ proposed_measurements | tojson }}`
+{% endif %}{% if stop_conditions is defined and stop_conditions %}- Declared whole-task `stop_conditions`: `{{ stop_conditions | list | tojson }}`
+{% endif %}{% if confirmed_stop_condition is defined and confirmed_stop_condition %}- Candidate claimed stop condition: `{{ confirmed_stop_condition }}`
+{% endif %}{% if inner_snapshot is defined and inner_snapshot %}
+Inner session snapshot: `{{ inner_snapshot | tojson }}`
+{% endif %}{% if inner_context is defined and inner_context %}
+Inner session paths, deliverables, disk headroom, node velocity, usage, resets, & transcripts: `{{ inner_context | tojson }}`
+{% endif %}
+
+Zero-poisoning Pass-2 rules (`Supervisor`'s narrative summaries are deliberately withheld):
+1. Open raw inner `all_transcript_paths` (including companion `subworkflows/` transcripts), `lineage.sqlite3`, `stateful_role_resets`, `usage`, `disk_free_gib`, `shared/` scripts, inner workspaces/patches, and raw `artifacts/` directly (`inspected_inner_records`, never derived reports alone).
+2. Verify 100% `#0` workload or deliverable parity without timeout truncation or leakage (`evaluation_workload_parity_verified`; leave `true` for a cold-start `#0` workflow before an inner run has executed).
+3. Verify real frontier, deliverable, or behavioral progress rather than busy-slot micro-tweaks, unmerged `mature` leaders, abandoned fixable failures, `stateful_role_resets > 0`, or resource/disk leaks (`substantive_velocity_and_synthesis_verified`), listing any concrete defects in `evidence_and_dynamics_defects`.
+4. Submit your final verdict via `{{ tool }}(approved=..., reason=..., ...)`: approve (`approved=true`) only when Pass 1 and Pass 2 both passed with zero defects; otherwise set `approved=false` with actionable rework instructions for `Supervisor`.

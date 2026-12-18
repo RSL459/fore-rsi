@@ -442,6 +442,9 @@ def write_frontier_brief(
                 else:
                     leader_tag = "快筛领先待转正" if is_zh else "reference leader (needs valid)"
                 leader_badge = f" [{leader_tag} | record: `{rel_rec.as_posix()}`{code_hint}]"
+            elif item.status == "retired" and not item.measurements and item.checker_name is None:
+                unverified_tag = "未复核单方退役" if is_zh else "unverified self-retirement"
+                leader_badge = f" [{unverified_tag}]"
             note = (
                 item.experiment_summary
                 or item.analysis_summary

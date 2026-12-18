@@ -1,0 +1,26 @@
+{#
+SPDX-License-Identifier: Apache-2.0
+SPDX-FileCopyrightText: Copyright contributors to the ForeRSI project
+#}
+
+Stage 2: Isolated worktree execution, dead-code subtraction, and local verification (`mode={{ mode | default("evolve") }}`, `scope={{ scope | default("major_structural") }}`).
+- Repository root: `{{ repository_root }}` | `allow_remote_pr_actions`: `{{ allow_remote_pr_actions | default(false) }}`
+{% if plan_artifact_path is defined and plan_artifact_path %}- Saved Stage-1 plan file: `{{ plan_artifact_path }}`
+{% endif %}{% if superseded_paths_to_delete is defined and superseded_paths_to_delete %}- Planned deletions: `{{ superseded_paths_to_delete | join("`, `") }}`
+{% endif %}{% if verification_plan is defined and verification_plan %}- Planned local checks: `{{ verification_plan | join("`; `") }}`
+{% endif %}{% if principle_paths is defined and principle_paths %}- Topic standards (re-read relevant sections before finalizing):
+{% for p in principle_paths %}  - `{{ p }}`
+{% endfor %}{% endif %}{% if pre_edit_challenge is defined and pre_edit_challenge %}
+Pre-edit cross-family Socratic challenge (address these premise questions before editing):
+{{ pre_edit_challenge }}
+{% endif %}
+
+Actions:
+- Allocate or reuse an isolated Git worktree via `{{ create_tool }}` and implement the clean blank-slate change (or inspect the PR in `review_pr` mode), deleting every superseded path in the same cut.
+- Read every modified and owning module end to end, run repo-wide `rg` to subtract dead helpers, unread attributes, stale `__all__` exports, and retired prose, and verify symmetric surfaces (`run`/`attach`/`standby`/`resume`, 4 harnesses, 3 OSes, packaging manifests, EN/ZH docs).
+- Run `uv run --no-sync python scripts/verify_local.py` (covers `pre-commit --all-files`, repo hygiene, clean-room wheel build, `twine check --strict`, isolated `scripts/verify_e2e.py`, and build-dir cleanup) and record the real executed commands in `commands_executed`.
+- Never execute `git push` or `gh pr` commands when `allow_remote_pr_actions` is `false`.
+
+{% include "principles/core_principles.j2" %}
+
+Submit via `{{ step_tool }}`.

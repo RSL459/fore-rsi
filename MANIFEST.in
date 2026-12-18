@@ -3,7 +3,7 @@
 
 include README.md README_zh.md CONTRIBUTING.md CONTRIBUTING_zh.md AGENTS.md CLAUDE.md
 include CHANGELOG.md SECURITY.md CODE_OF_CONDUCT.md
-include scripts/verify_e2e.py
+include scripts/verify_local.py scripts/verify_e2e.py
 recursive-include docs *.md
 recursive-include docs/assets *.png *.svg
 recursive-include tasks *.md

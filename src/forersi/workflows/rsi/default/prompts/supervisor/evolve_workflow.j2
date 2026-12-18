@@ -5,15 +5,21 @@ SPDX-FileCopyrightText: Copyright contributors to the ForeRSI project
 
 Supervision Repair & Verification Step (Workflow Evolution & Local Verification) for task revision {{ revision }} (`{{ task_file }}`).
 - Active inner session: `{{ active_inner_session | default(none) or "none" }}` (output root: `{{ output_directory }}`, outer `auto_resume_on_quota_reset={{ (auto_resume_on_quota_reset | default(false)) | tojson }}`)
-- Baseline `#0` directory: `{{ baseline_path }}`
-- Candidate workspaces directory: `{{ workspaces_directory }}`
-{% if excavation is defined and excavation and excavation.unified_fix_surfaces is defined and excavation.unified_fix_surfaces %}- Unified fix surfaces: `{{ excavation.unified_fix_surfaces | tojson }}`
-{% endif %}{% if design_plan is defined and design_plan and design_plan.superseded_rules_or_shims_to_delete is defined and design_plan.superseded_rules_or_shims_to_delete %}- Planned superseded deletions: `{{ design_plan.superseded_rules_or_shims_to_delete | tojson }}`
+- Baseline `#0` directory: `{{ baseline_path }}` | Candidate workspaces: `{{ workspaces_directory }}`
+{% if design_plan_path is defined and design_plan_path %}- Saved design plan file: `{{ design_plan_path }}`
+{% endif %}{% if state_card_path is defined and state_card_path %}- Cycle state card: `{{ state_card_path }}`
+{% endif %}{% if pre_edit_challenge is defined and pre_edit_challenge %}
+Pre-edit cross-family Socratic challenge (address these premise questions before editing):
+{{ pre_edit_challenge }}
+{% endif %}{% if excavation is defined and excavation and excavation.unified_fix_surfaces is defined and excavation.unified_fix_surfaces %}- Unified fix surfaces: `{{ excavation.unified_fix_surfaces | tojson }}`
+{% endif %}{% if design_plan is defined and design_plan and design_plan.superseded_rules_or_shims_to_delete is defined and design_plan.superseded_rules_or_shims_to_delete %}- Planned deletions: `{{ design_plan.superseded_rules_or_shims_to_delete | tojson }}`
 {% endif %}Workflow pool:
 {% for item in pool_items %}- `#{{ item.exploration_id }}` `{{ item.name }}` (`{{ item.status }}`, parents={{ item.parent_exploration_ids }}, dir=`{{ item.code_workspace_path }}`)
 {% endfor %}
 
-Re-anchor this repair step on zero-human-babysitting root-cause engineering, iteration speed, and clean code craft (execute your `design_plan` end to end so the spotted issue AND every `earlier_missed_issues` / `unified_fix_surfaces` item are resolved together in one clean cut, keeping general workflow rules optimization-task-agnostic across inference, design, and Kaggle):
-1. Branch from a `'mature'` workflow via `{{ create_tool }}` (or refine the active `'exploring'` / `'experimenting'` candidate in place; if the active candidate already proved its milestone and you need a new thesis, stage it as `deployment_mode='ready_for_promotion'` so the settlement step promotes it via `Checker` with `continue_immediately=true`).
-2. Implement the blank-slate design: fix deterministic coordination/selection mechanics in owning workflow Python hooks across all symmetric paths (`run`, `attach`, `resume`, `standby`, `.workflow-switch`) with complete unabbreviated names, top-down ordering, and zero `_foo` private-helper clutter; rewrite `.j2` prompts crisply from zero without run-on walls, single-incident patches, AI buzzwords, or word/time caps; delete every item in `superseded_rules_or_shims_to_delete`; place domain tools/guides in `knowledge_base/`; and update the candidate's `record.md`.
-3. Run local Bash checks confirming clean Python module loading and Jinja2 template rendering, deploy onto the inner session via the cleanest boundary (`runtime/.workflow-switch`, `forersi stop` + `forersi resume --detach --workflow <dir>`, or clean `--reference` relaunch when `#0` results were inaccurate, passing `--auto-resume-on-quota-reset` whenever outer `auto_resume_on_quota_reset` is `true`), and submit `{{ step_tool }}`.
+{% include "principles/core_principles.j2" %}
+
+Execution rules:
+1. Refine the active candidate in place or branch from a `'mature'` workflow via `{{ create_tool }}` (settle an actively deployed `'experimenting'` candidate explicitly via `promote_candidate` or `retire_candidate` before deploying another candidate).
+2. Implement cleanly: single-owner Python modules (unabbreviated names, top-down ordering, zero `_foo`), minimal Jinja template-inheritance prompt overrides without bloating total `.j2` bytes or >900-char lines, delete every superseded rule/shim, and update `record.md`.
+3. Verify Python module loading, `.j2` rendering, and lints in Bash, deploy via `runtime/.workflow-switch` (or `forersi stop` + `resume --detach --workflow <dir>` / clean relaunch for structural class edits, recording `deployed_inner_session` whenever you launch or switch an inner session), and submit `{{ step_tool }}`.

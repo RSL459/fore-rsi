@@ -107,7 +107,6 @@ class CodexAgentRuntime(AgentRuntime):
         agent_name: str,
         tool_mcp_host: ToolMcpHost,
         tools: Sequence[AgentTool] = (),
-        full_filesystem_access: bool = False,
         extra_directories: Sequence[Path] = (),
     ) -> None:
         """Initialize empty `app_server` and `thread` handles for this workflow member."""
@@ -118,7 +117,6 @@ class CodexAgentRuntime(AgentRuntime):
             agent_name=agent_name,
             tool_mcp_host=tool_mcp_host,
             tools=tools,
-            full_filesystem_access=full_filesystem_access,
             extra_directories=extra_directories,
         )
         self.app_server: CodexAppServer | None = None
@@ -270,7 +268,6 @@ class CodexAgentRuntime(AgentRuntime):
             on_model_selection=self.record_model_selection,
             on_subagent_changed=self.notify_subagent_activity,
             on_subagent_thread=self.record_subagent_thread,
-            full_filesystem_access=self.full_filesystem_access,
             writable_roots=writable_roots,
         )
         settings = [
@@ -293,14 +290,7 @@ class CodexAgentRuntime(AgentRuntime):
         return server
 
     def permission_settings(self) -> list[str]:
-        """Return native Codex `-c` sandbox and writable-root overrides for this member."""
-        if self.full_filesystem_access:
-            return [
-                "-c",
-                'sandbox_mode="danger-full-access"',
-                "-c",
-                'approval_policy="never"',
-            ]
+        """Return native Codex `-c` writable-root overrides for this member."""
         writable_roots = [str(directory) for directory in self.accessible_directories()]
         if not writable_roots:
             return []
@@ -1105,11 +1095,10 @@ class CodexAgentRuntime(AgentRuntime):
         model: str | None = None,
         effort: ReasoningEffort | None = None,
         timeout_seconds: float | None = DEFAULT_EPHEMERAL_TIMEOUT_SECONDS,
-        full_filesystem_access: bool = False,
         extra_directories: Sequence[Path] = (),
     ) -> EphemeralSubagentResult:
         """Execute `codex exec --ephemeral --json` without persisting host threads."""
-        _ = (full_filesystem_access, extra_directories)
+        _ = extra_directories
         with TemporaryDirectory(prefix="forersi-codex-sub-") as tmp:
             last_msg_file = Path(tmp) / "last_message.txt"
             cmd = [

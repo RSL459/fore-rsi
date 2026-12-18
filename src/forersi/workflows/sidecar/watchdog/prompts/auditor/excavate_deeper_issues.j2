@@ -3,14 +3,12 @@ SPDX-License-Identifier: Apache-2.0
 SPDX-FileCopyrightText: Copyright contributors to the ForeRSI project
 #}
 
-Watchdog Review #{{ review_number }}: Step 4/5 (Deep Excavation Across Untouched Roles & Earlier Records) for task revision {{ revision }} (`{{ task_file }}`).
-- {% if target_session_dir is defined and target_session_dir %}Target session root: `{{ target_session_dir }}` ({% else %}Mode: {% endif %}`attached_companion={{ (is_attached | default(true)) | tojson }}`{% if target_session_dir is defined and target_session_dir %}){% endif %}
-{% if evidence is defined and evidence and evidence.discovered_issues is defined and evidence.discovered_issues %}- Step-1 discovered issues: `{{ evidence.discovered_issues | tojson }}`
-{% endif %}{% if ceiling is defined and ceiling and ceiling.discovered_issues is defined and ceiling.discovered_issues %}- Step-2 ceiling/SOTA blind spots: `{{ ceiling.discovered_issues | tojson }}`
-{% endif %}{% if diagnosis is defined and diagnosis and diagnosis.discovered_issues is defined and diagnosis.discovered_issues %}- Step-3 dynamics/portfolio issues: `{{ diagnosis.discovered_issues | tojson }}`
+Watchdog Review #{{ review_number }}: Step 2 (Canary Excavation Across Untouched Roles & Earlier Records) for revision {{ revision }} (`{{ task_file }}`).
+- Target session root: `{{ target_session_dir | default("(none)") }}` | State card: `{{ state_card_path | default("(none)") }}`
+{% if inspection_issues is defined and inspection_issues %}- Step-1 issues: `{{ inspection_issues | tojson }}`
 {% endif %}{% if feedback is defined and feedback %}- Feedback: {{ feedback }}
 {% endif %}
 
-Core rule: finding ANY single problem proves earlier sweeps likely missed sibling issues across collaborating roles (`Explorer`, `Experimenter`, `Verifier`/`Checker`) or earlier nodes, and you must inspect underlying files directly rather than trusting `record.md` or earlier step notes:
-1. Open and inspect untouched role transcripts (`runtime/harnesses/` and `subworkflows/*/runtime/harnesses/`), earlier node raw `artifacts/` and checkouts/patches, `shared/` scripts, and `<target_session>/knowledge_base/` entries on disk right now (`additional_inspected_paths`, never derived `report.md`/`record.md` summaries alone).
-2. Identify every missed sibling flaw, `Checker` gatekeeping lapse, broken `shared/` harness, or overstated negative `knowledge_base/` claim (`earlier_missed_issues`), trace the deeper structural root cause (`deeper_root_cause`), and list the concrete Step-5 actions (`planned_actions`: `shared/operator_intent.md` invariant updates, direct `shared/` / `knowledge_base/` / `workspaces/` file repairs, `invalidate_measurements`, `demote_mature_nodes`, `nudges`, and, when `attached_companion=true`, prioritized `requested_directions`, queue cancellations, or quota/resource updates) before submitting `{{ step_tool }}`.
+Step 2 checklist:
+1. Treat every discovered issue as a canary: open untouched role transcripts (`runtime/harnesses/` and `subworkflows/*/runtime/harnesses/`), earlier raw `artifacts/`, checkouts/patches, `shared/` scripts, and `<target_session>/knowledge_base/` entries directly (`additional_inspected_paths`).
+2. Verify why earlier decisions or retired nodes happened before prescribing repairs, uncover sibling flaws (`earlier_missed_issues`), retract any Step-1 suspicion disproved by primary evidence (`cleared_false_alarm_ids`), diagnose the underlying root cause (`deeper_root_cause`), list concrete settlement actions (`planned_actions`), and submit `{{ step_tool }}`.

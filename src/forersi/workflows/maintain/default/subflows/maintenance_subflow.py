@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the ForeRSI project
 
-"""Multi-step `Maintainer` + 4-pass blind `Checker` subflow for `ForersiMaintainWorkflow`."""
+"""Adaptive 3-stage `Maintainer` + pre-edit challenge + 2-pass blind `Checker` subflow."""
 
 from __future__ import annotations
 
@@ -17,12 +17,18 @@ from forersi.workflow_runtimes.base_agent import (
     AgentQuotaExhaustedError,
     AgentTransientTurnError,
 )
+from forersi.workflow_runtimes.checker_challenge import format_challenge_injection
 from forersi.workflow_runtimes.exploration_pool import ExplorationItem
+from forersi.workflow_runtimes.task_pool_workflow import append_decision_ledger_entry
 from forersi.workflow_runtimes.workspace_patches import archive_retired_workspace
 from forersi.workflow_runtimes.workspace_provisioning import remove_provisioned_workspace
 
 from ..agents.checker import CheckerAgent, MaintenanceCheckDecision
-from ..agents.maintainer import MaintainerAgent, MaintenanceTurnDecision
+from ..agents.maintainer import (
+    MaintainerAgent,
+    MaintenanceTurnDecision,
+    ScopeAndDesignPlan,
+)
 
 if TYPE_CHECKING:
     from forersi.workflow_runtimes.task import TaskRevision
@@ -37,21 +43,22 @@ __all__ = [
 
 
 async def run_maintenance_subflow(workflow: ForersiMaintainWorkflow, workspace_id: str) -> None:
-    """Drive 8-step `Maintainer` cycles, 4-pass blind `Checker`, and worktree cleanup.
+    """Drive adaptive 3-stage `Maintainer` cycles, pre-edit Socratic challenge, and 2-pass blind `Checker`.
 
     Maintenance loop:
         `ensure_maintainer_member`
             --> `maintainer.run_maintenance_cycle`:
-                  Step 1 -> [Step 2] -> Step 3 (`BlankSlateDesignPlan`) -> Steps 4–7 -> Step 8
+                  Stage 1 `ScopeAndDesignPlan`
+                  +-- `major_structural` edit (non-`review_pr`) --> fresh cross-family `Checker` challenge (paths only)
+                  --> Stage 2 `WorktreeExecutionAndAudit` (isolated worktree, subtraction, `scripts/verify_local.py`)
+                  --> Stage 3 `MaintenanceTurnDecision`
             --> `execute_maintenance_decision`:
-                  +-- `continue_iteration` --> next cycle immediately with accumulated context
-                  +-- `retire_candidate`   --> archive `workspace.patch` + remove Git worktree + continue
-                  +-- `promote_candidate`  --> 4-pass blind `Checker.review_maintenance_submission`:
-                  |                              +-- `approved=True`  --> settle `mature` (`finalize_session` -> `COMPLETED`, else continue)
+                  +-- `continue_iteration` --> next cycle immediately
+                  +-- `retire_candidate`   --> archive `workspace.patch` + remove Git worktree
+                  +-- `promote_candidate`  --> 2-pass blind `Checker.review_maintenance_submission`:
+                  |                              +-- `approved=True`  --> settle `mature`
                   |                              +-- `approved=False` --> immediate `Maintainer` rework
-                  +-- `finish`             --> 4-pass blind `Checker.review_maintenance_submission` on `mature` worktree:
-                                                 +-- `approved=True`  --> `COMPLETED`
-                                                 +-- `approved=False` --> immediate `Maintainer` rework
+                  +-- `finish`             --> 2-pass blind `Checker` on `mature` worktree -> `COMPLETED`
     """
     wake_reasons: tuple[str, ...] = ("session_resumed",) if workflow.resume else ("initial_intake",)
     transient_failures = 0
@@ -69,11 +76,38 @@ async def run_maintenance_subflow(workflow: ForersiMaintainWorkflow, workspace_i
         workflow.operator_interrupt.clear()
         cycle_completed = False
 
+        async def run_pre_edit_challenge(
+            plan: ScopeAndDesignPlan,
+            plan_artifact_path: Path,
+            *,
+            current_maintainer=maintainer,
+            current_revision=revision,
+        ) -> str | None:
+            transcripts = tuple(current_maintainer.agent_runtime.conversation_files())
+            active_checker, challenge = await workflow.run_resilient_checker_turn(
+                workspace_id,
+                lambda checker_agent: checker_agent.challenge_before_edit(
+                    current_revision,
+                    target_member=current_maintainer.get_full_name(),
+                    trigger_reason=(
+                        f"Pre-edit check on `{plan.mode}` ({plan.scope}) before modifying worktree"
+                    ),
+                    transcript_paths=transcripts,
+                    artifact_paths=(plan_artifact_path,),
+                ),
+                retry_delay_seconds=20.0,
+            )
+            return format_challenge_injection(
+                challenge,
+                challenger_label=active_checker.agent_name,
+            )
+
         try:
             decision = await maintainer.run_maintenance_cycle(
                 revision,
                 wake_reasons=wake_reasons,
                 feedback=feedback,
+                pre_edit_challenge=run_pre_edit_challenge,
             )
             transient_failures = 0
             workflow.checkpoint.review_number = maintainer.review_number
@@ -151,15 +185,7 @@ async def execute_maintenance_decision(
     maintainer: MaintainerAgent | None = None,
     checker: CheckerAgent | None = None,
 ) -> tuple[bool, tuple[str, ...]]:
-    """Apply `Maintainer` decision and run 4-pass blind `Checker` verification on promotions/finish.
-
-    Settlement flow:
-        `decision.action`:
-          +-- `continue_iteration` --> return `(False, ("continue_iteration",))`
-          +-- `retire_candidate` ----> archive & reclaim worktree -> mark `retired`
-          +-- `promote_candidate` ---> `pending_confirmation` -> 4-pass `Checker` -> `mature` or rework
-          +-- `finish` --------------> 4-pass `Checker` on target `mature` candidate -> conclude or rework
-    """
+    """Apply `Maintainer` decision and run 2-pass blind `Checker` verification on promotions/finish."""
     if decision.action == "continue_iteration":
         return False, ("continue_iteration",)
 
@@ -167,7 +193,6 @@ async def execute_maintenance_decision(
     maintainer_model = (
         maintainer.agent_runtime.agent_config.model if maintainer is not None else None
     )
-
     base_repository_checkout = (
         Path(workflow.checkpoint.repository_root)
         if workflow.checkpoint.repository_root
@@ -204,6 +229,13 @@ async def execute_maintenance_decision(
             experiment_summary=decision.experiment_summary or "Retired repository candidate.",
             analysis_summary=decision.analysis_summary,
             record_entry=f"\n## Retired by Maintainer\n\n{decision.analysis_summary}\n",
+        )
+        append_decision_ledger_entry(
+            workflow.session_directory,
+            candidate_id=decision.candidate_id,
+            title=candidate.name,
+            outcome="retired",
+            rationale=decision.analysis_summary,
         )
         if workflow.checkpoint.active_candidate_id == decision.candidate_id:
             workflow.checkpoint.active_candidate_id = None
@@ -250,7 +282,7 @@ async def execute_maintenance_decision(
                 checker_name=checker_name,
                 checker_model=checker_model,
                 record_entry=(
-                    f"\n## Four-Pass Blind Checker Review (REWORK REQUESTED)\n\n{verdict.reason}\n"
+                    f"\n## Blind Checker Review (REWORK REQUESTED)\n\n{verdict.reason}\n"
                 ),
             )
             notice = f"[Checker requested rework on #{decision.candidate_id}] {verdict.reason}"
@@ -260,6 +292,10 @@ async def execute_maintenance_decision(
             )
             return False, ("checker_rework_requested",)
 
+        followup_block = ""
+        if verdict.followup_notes:
+            notes = "\n".join(f"- {note}" for note in verdict.followup_notes)
+            followup_block = f"\n\n### Non-Blocking Follow-up Notes\n\n{notes}"
         workflow.exploration_pool.update(
             decision.candidate_id,
             status="mature",
@@ -272,9 +308,18 @@ async def execute_maintenance_decision(
             or "Verified ForeRSI repository milestone.",
             analysis_summary=decision.analysis_summary,
             record_entry=(
-                f"\n## Four-Pass Blind Checker Review (APPROVED)\n\n"
-                f"{verdict.reason}\n\n### Maintainer Summary\n\n{decision.analysis_summary}\n"
+                f"\n## Blind Checker Review (APPROVED)\n\n"
+                f"{verdict.reason}{followup_block}\n\n"
+                f"### Maintainer Summary\n\n{decision.analysis_summary}\n"
             ),
+        )
+        append_decision_ledger_entry(
+            workflow.session_directory,
+            candidate_id=decision.candidate_id,
+            title=candidate.name,
+            outcome="promoted",
+            rationale=decision.analysis_summary,
+            invariant_note=verdict.reason,
         )
         if workflow.checkpoint.active_candidate_id == decision.candidate_id:
             workflow.checkpoint.active_candidate_id = None

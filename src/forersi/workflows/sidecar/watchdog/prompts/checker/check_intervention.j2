@@ -4,11 +4,20 @@ SPDX-FileCopyrightText: Copyright contributors to the ForeRSI project
 #}
 
 Audit `Auditor`'s proposed high-impact intervention for task revision {{ revision }} (`{{ task_file }}`).
-- Target session root: `{{ target_session_dir }}`
-- Auditor draft review report (untrusted claim under audit): `{{ draft_report_path }}`
-- Proposed `WatchdogAuditDecision` (untrusted): `{{ decision | tojson }}`
-{% if modified_paths is defined and modified_paths %}- Direct on-disk file modifications by `Auditor` to inspect (`modified_paths`): `{{ modified_paths | tojson }}`
-{% endif %}{% if target_knowledge_base_dir is defined and target_knowledge_base_dir %}- Target `knowledge_base/` directory: `{{ target_knowledge_base_dir }}`
-{% endif %}- Target session paths, recent nodes, usage, & transcripts: `{{ target_context | tojson }}`
+- Target session root (untouched live session): `{{ target_session_dir }}`
+{% if staging_root is defined and staging_root %}- Isolated staging root containing proposed file edits: `{{ staging_root }}`
+{% endif %}{% if staged_changes is defined and (staged_changes.added or staged_changes.modified or staged_changes.deleted) %}- Staged file diff relative to target session: `{{ staged_changes | tojson }}`
+{% endif %}{% if staged_knowledge_base_dir is defined and staged_knowledge_base_dir %}- Staged `knowledge_base/` directory: `{{ staged_knowledge_base_dir }}`
+{% endif %}- Proposed `WatchdogAuditDecision` actions & targets: `{{ decision | tojson }}`
+{% if principle_paths is defined and principle_paths %}- Relevant principle files:
+{% for path in principle_paths %}  - `{{ path }}`
+{% endfor %}{% endif %}- Target session paths, recent nodes, usage, & transcripts: `{{ target_context | tojson }}`
 
-Re-anchor this blind review on whole-session ownership, direct primary-source verification (never trusting `Auditor`'s `{{ draft_report_path }}`, `record.md`, or `experiment_report.md` claims without opening underlying files and recording them in `inspected_primary_paths`), and anti-false-positive rigor: inspect `{{ task_file }}`, any `shared/operator_intent.md`, `lineage.sqlite3`, raw `artifacts/`, `shared/` evaluation scripts, candidate checkouts/patches (`git status` / `git diff`), raw `runtime/harnesses/` transcripts in `{{ target_session_dir }}`, and every file listed in `modified_paths` directly before checking `{{ draft_report_path }}`. Confirm every direct `shared/`, workspace, or `.workflow-switch` edit is clean, runnable, and non-disruptive to active benchmarks, every `knowledge_base/` edit is free of `**` bold emphasis and insider buzzwords while scoping negative bounds strictly to tested assumptions, every `invalidate_measurements` or `demote_mature_nodes` target genuinely violated `#0` parity, pure-source/split contracts, or deliverable standards, every `cancel_queued_experiments` target is truly redundant or low-ceiling, and every quota/resource rebalance protects account quota while matching available execution resources and queue load before calling `{{ tool }}(approved=..., inspected_primary_paths=[...], summary=...)`.
+{% include "principles/core_principles.j2" %}
+
+Zero-cheat-sheet blind review rules (`Auditor`'s draft report is withheld deliberately):
+- Inspect `{{ task_file }}`, any `shared/operator_intent.md`, `lineage.sqlite3`, raw `artifacts/`, `shared/` scripts, candidate checkouts/patches, raw `runtime/harnesses/` transcripts, and every changed file in `staged_changes`{% if staging_root is defined and staging_root %} (comparing `{{ staging_root }}/<rel>` against `{{ target_session_dir }}/<rel>`){% endif %} directly, listing real read paths in `inspected_primary_paths`.
+- Verify every staged `shared/` edit is clean, runnable, and non-disruptive to live runs.
+- Verify every staged `knowledge_base/` edit keeps clean `index.md` parity and plain everyday prose, scoping negative findings strictly to tested assumptions rather than broad false impossibility walls.
+- Verify every `invalidate_measurements`, `demote_mature_nodes`, `cancel_queued_experiments`, or quota/resource rebalance target is backed by primary evidence without false positives.
+- Submit via `{{ tool }}(approved=..., inspected_primary_paths=[...], summary=...)`.

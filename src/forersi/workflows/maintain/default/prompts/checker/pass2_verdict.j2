@@ -1,0 +1,18 @@
+{#
+SPDX-License-Identifier: Apache-2.0
+SPDX-FileCopyrightText: Copyright contributors to the ForeRSI project
+#}
+
+Blind Review Pass 2: Code quality, bilingual docs, real local verification, and final verdict (`mode={{ maintenance_mode | default("evolve") }}`).
+- Repository root: `{{ repository_root }}` | `allow_remote_pr_actions`: `{{ allow_remote_pr_actions | default(false) }}`
+{% if candidate is defined and candidate %}- Candidate `#{{ candidate.exploration_id }}`: worktree `{{ candidate.code_workspace_path }}`
+{% endif %}{% if stop_conditions is defined and stop_conditions %}- Declared `stop_conditions`: `{{ stop_conditions | join("`, `") }}` (proposed: `{{ confirmed_stop_condition | default(none) }}`)
+{% endif %}{% set p1_blocking = pass1_blocking_defects | default([]) %}{% set p1_followups = pass1_followup_notes | default([]) %}- Pass-1 blocking defects: `{{ p1_blocking | length }}`{% if p1_blocking %} (`{{ p1_blocking | join("; ") }}`){% endif %}
+- Pass-1 non-blocking follow-up notes: `{{ p1_followups | length }}`
+
+Actions:
+- Inspect naming (zero `_foo`), top-down layout, SPDX headers, ASCII flow docstrings, UI/copy clarity, plain prose without insider buzzwords or `**` bold in repo docs, and EN/ZH doc sync directly on disk.
+- Run concrete local checks directly on the candidate worktree (`uv run --no-sync python scripts/verify_local.py` or `--hygiene-only` + targeted lint/typecheck/E2E commands), confirm zero leftover `dist/`/`build/`/`_site/`/`*.egg-info` directories, and verify zero unauthorized remote `git push`/`gh pr` actions ran.
+- Set `approved=true` ONLY when Pass 1 and Pass 2 have zero `blocking_defects` and all real checks pass (non-empty `followup_notes` are allowed with `approved=true`).
+
+Submit via `{{ tool }}`.

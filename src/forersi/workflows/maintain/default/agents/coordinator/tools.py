@@ -52,7 +52,7 @@ async def submit_task(
         workflow=workflow,
         role_guidance=(
             "(allocate `Maintainer` and `Checker` only; `Maintainer` consolidates or reviews code "
-            "inside isolated Git worktrees while `Checker` executes four-pass full-module blind reviews)."
+            "inside isolated Git worktrees while `Checker` runs pre-edit challenges and two-pass blind reviews)."
         ),
     )
     return {

@@ -35,9 +35,10 @@ from forersi.agent_runtimes.usage import (
 from forersi.config import WorkflowConfig
 from forersi.reporting import BASELINE_ID
 from forersi.sessions.manager import stop_session
-from forersi.utils.paths import prune_covered_directories
+from forersi.utils.paths import prune_covered_directories, write_private_text
 from forersi.workflow_runtimes.base_agent import BaseAgent
 from forersi.workflow_runtimes.exploration_pool import ExplorationItem
+from forersi.workflow_runtimes.knowledge_base import KNOWLEDGE_BASE_DIR_NAME
 from forersi.workflow_runtimes.lead_checker_workflow import LeadCheckerPoolWorkflow
 from forersi.workflow_runtimes.quota_recovery import (
     is_quota_auto_resume_enabled,
@@ -51,6 +52,7 @@ from forersi.workflow_runtimes.session_monitor import (
     resolve_monitored_session_target,
 )
 from forersi.workflow_runtimes.subworkflows import discover_session_subworkflows
+from forersi.workflow_runtimes.task_pool_workflow import decision_ledger_file_path
 
 from . import KNOWLEDGE_BASE_DIR, PROMPTS_DIR
 from .agents import CheckerAgent, CoordinatorAgent, SupervisorAgent
@@ -89,16 +91,16 @@ class RsiDefaultWorkflow(LeadCheckerPoolWorkflow[RsiCheckpoint]):
                     - no initial workflow (cold start): `create_workflow_candidate(parent_exploration_ids=[])`
                       + author `workspaces/0-<name>/` directly on disk
                   reactive loop (0 idle tokens via `SessionMonitor`):
-                    - Step 1 `PrimaryEvidenceCheck` + Step 2 `ResearchDynamicsDiagnosis`
+                    - Step 1 `EvidenceAndDynamicsReview` (raw transcripts, evaluation parity, dynamics)
                     - any issue spotted --> `DeepIssueExcavation` (sweep untouched sibling roles & earlier nodes)
-                    - workflow change required --> `WorkflowDesignPlan` -> `WorkflowChangeExecution`
-                    - `retire_candidate` (archives & reclaims falsified drafts directly)
+                    - workflow change required --> `WorkflowDesignPlan` (with pre-edit challenge on structural edits)
+                                               --> `WorkflowChangeExecution`
+                    - `SupervisionTurnDecision` (post-edit subtraction check + `observe` / `retire` / `promote` / `finish`)
                     - `promote_candidate` / `finish` ----------------------------------+
                                                                                        v
-            <-- [Three-Pass Blind Audit (`Checker`, fresh context, cross-family)] <----+
-                  - Pass 1 `WorkflowCodeAndCraftAudit` (full `.py`/`.j2` reads, Bash load/lint, task-agnostic craft)
-                  - Pass 2 `InnerEvidenceAndDynamicsAudit` (raw inner transcripts/`artifacts/`, 100% workload parity, velocity)
-                  - Pass 3 `WorkflowCheckDecision` (`submit_workflow_check`, zero-defect cross-pass gate):
+            <-- [Two-Pass Blind Audit (`Checker`, fresh context, cross-family)] <------+
+                  - Pass 1 `WorkflowCodeAndCraftAudit` (full `.py`/`.j2` reads, Bash load/lint, hygiene)
+                  - Pass 2 `WorkflowCheckDecision` (raw inner transcripts/`artifacts/`, parity, velocity & verdict):
                       +-- `approved=True`  --> settle `mature` / confirm stop (`COMPLETED`)
                       +-- `approved=False` --> wake `Supervisor` immediately (`0s`) with rework findings
     """
@@ -231,11 +233,80 @@ class RsiDefaultWorkflow(LeadCheckerPoolWorkflow[RsiCheckpoint]):
         """Record a detached inner session started or switched by this outer evolution session."""
         if (normalized := self.normalize_inner_session_ref(session_ref)) is None:
             return
-        cleaned, _ = normalized
+        cleaned, _resolved_name = normalized
         if cleaned not in self.checkpoint.managed_inner_sessions:
             self.checkpoint.managed_inner_sessions.append(cleaned)
         if make_active:
             self.checkpoint.active_inner_session = cleaned
+
+    def write_upstream_graduation_handoff(self) -> Path:
+        """Publish `<session>/shared/upstream_graduation.md` for Layer-3 `--reference` absorption."""
+        handoff_path = (self.session_directory / "shared" / "upstream_graduation.md").resolve()
+        handoff_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        pool_items = self.exploration_pool.list()
+        mature_candidates = [
+            item
+            for item in pool_items
+            if item.status == "mature"
+            and (item.exploration_id != BASELINE_ID or self.checkpoint.cold_start_baseline)
+        ]
+        retired_candidates = [
+            item
+            for item in pool_items
+            if item.exploration_id != BASELINE_ID and item.status == "retired"
+        ]
+        ledger_path = decision_ledger_file_path(self.session_directory)
+        lines = [
+            "# Upstream Graduation Handoff",
+            "",
+            f"- Outer RSI session: `{self.session_directory.resolve()}`",
+            f"- Decision rationale ledger: `{ledger_path}`",
+        ]
+        baseline_dir = self.baseline_workspace_path()
+        if baseline_dir is not None:
+            lines.append(f"- Baseline workflow (`#0`): `{baseline_dir.resolve()}`")
+        if self.checkpoint.managed_inner_sessions:
+            inner_list = ", ".join(f"`{ref}`" for ref in self.checkpoint.managed_inner_sessions)
+            lines.append(f"- Managed inner sessions: {inner_list}")
+        lines.extend(["", "## Verified Mature Workflow Candidates", ""])
+        if not mature_candidates:
+            lines.append("- None promoted yet.")
+        else:
+            for item in mature_candidates:
+                item_id = item.exploration_id or ""
+                item_dir = self.exploration_pool.item_directory(item_id, item.name)
+                patch_path = item_dir / "workspace.patch"
+                kb_dir = (
+                    Path(item.code_workspace_path) / KNOWLEDGE_BASE_DIR_NAME
+                    if item.code_workspace_path
+                    else None
+                )
+                details = [f"dir=`{item.code_workspace_path}`"]
+                if patch_path.is_file():
+                    details.append(f"patch=`{patch_path}`")
+                if kb_dir is not None and kb_dir.is_dir():
+                    details.append(f"knowledge_base=`{kb_dir.resolve()}`")
+                lines.append(f"- `#{item_id}` {item.name}: {', '.join(details)}")
+                if item.measurements:
+                    metrics = ", ".join(
+                        f"{m.condition}/{m.metric}={m.value}{m.unit or ''} ({m.status})"
+                        for m in item.measurements[:8]
+                    )
+                    lines.append(f"  - Measurements: {metrics}")
+                if item.analysis_summary:
+                    lines.append(f"  - Summary: {' '.join(item.analysis_summary.split())[:320]}")
+        if retired_candidates:
+            lines.extend(["", "## Retired Candidates (Falsified or Superseded)", ""])
+            for item in retired_candidates:
+                reason_text = " ".join(
+                    (item.analysis_summary or item.experiment_summary or "").split()
+                )[:240]
+                lines.append(
+                    f"- `#{item.exploration_id}` {item.name}"
+                    + (f": {reason_text}" if reason_text else "")
+                )
+        write_private_text(handoff_path, "\n".join(lines).rstrip() + "\n")
+        return handoff_path
 
     def record_candidate_inner_session(
         self,
@@ -280,7 +351,7 @@ class RsiDefaultWorkflow(LeadCheckerPoolWorkflow[RsiCheckpoint]):
         return None
 
     def sync_inner_session_candidate_bindings(self) -> None:
-        """Bind active, managed, or sibling inner sessions running `<session>/workspaces/<id>-*` to `#ID`."""
+        """Bind explicitly tracked active or managed inner sessions running `<session>/workspaces/<id>-*` to `#ID`."""
         session_refs: list[str] = []
         if self.checkpoint.active_inner_session:
             session_refs.append(self.checkpoint.active_inner_session)
@@ -288,15 +359,6 @@ class RsiDefaultWorkflow(LeadCheckerPoolWorkflow[RsiCheckpoint]):
             if managed_ref not in session_refs:
                 session_refs.append(managed_ref)
         output_root = self.session_directory.parent.resolve()
-        self_resolved = self.session_directory.resolve()
-        with suppress(OSError):
-            for child in sorted(output_root.iterdir()):
-                if not child.is_dir() or child.resolve() == self_resolved:
-                    continue
-                if (
-                    child / WorkflowConfig.RUNTIME_DIR_NAME / WorkflowConfig.SESSION_RECORD_NAME
-                ).is_file() and child.name not in session_refs:
-                    session_refs.append(child.name)
         for session_ref in session_refs:
             snapshot = self.inner_monitor.snapshot(session_ref)
             if snapshot is None or not snapshot.exists:

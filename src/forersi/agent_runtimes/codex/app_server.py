@@ -77,7 +77,6 @@ class CodexAppServer:
         on_model_selection: Callable[[object, object], None] | None = None,
         on_subagent_changed: Callable[[], None] | None = None,
         on_subagent_thread: Callable[[str], None] | None = None,
-        full_filesystem_access: bool = False,
         writable_roots: Sequence[str] = (),
     ) -> None:
         """Allocate a fresh capability token and empty RPC/turn tracking tables."""
@@ -87,7 +86,6 @@ class CodexAppServer:
         self.on_model_selection = on_model_selection
         self.on_subagent_changed = on_subagent_changed
         self.on_subagent_thread = on_subagent_thread
-        self.full_filesystem_access = bool(full_filesystem_access)
         self.writable_roots: tuple[str, ...] = tuple(dict.fromkeys(writable_roots))
         self.token = token_urlsafe(32)
         self.url: str | None = None
@@ -239,10 +237,7 @@ class CodexAppServer:
             overrides["model_post_turn_compact_threshold_percent"] = auto_compact_percent
 
         parameters: dict[str, Any] = {"config": overrides, "cwd": cwd}
-        if self.full_filesystem_access:
-            overrides["sandbox_mode"] = "danger-full-access"
-            overrides["approval_policy"] = "never"
-        elif self.writable_roots:
+        if self.writable_roots:
             overrides["sandbox_workspace_write"] = {"writable_roots": list(self.writable_roots)}
         if effort is not None:
             overrides["model_reasoning_effort"] = effort
@@ -639,13 +634,8 @@ class CodexAppServer:
             return None
         match method:
             case "item/commandExecution/requestApproval" | "item/fileChange/requestApproval":
-                return {"decision": "accept" if self.full_filesystem_access else "decline"}
+                return {"decision": "decline"}
             case "item/permissions/requestApproval":
-                if self.full_filesystem_access:
-                    return {
-                        "permissions": parameters.get("permissions") or {},
-                        "scope": "session",
-                    }
                 return {"permissions": {}, "scope": "turn"}
             case _:
                 return None

@@ -3,15 +3,15 @@ SPDX-License-Identifier: Apache-2.0
 SPDX-FileCopyrightText: Copyright contributors to the ForeRSI project
 #}
 
-Maintainer Step 8 (Cycle Settlement) for revision {{ revision }} (`{{ task_file }}`).
-- Active worktree: `{{ active_worktree_path | default(repository_root) }}`{% if verification is defined and verification and verification.candidate_id is defined %} (candidate `#{{ verification.candidate_id }}`, `all_local_gates_passed={{ (verification.all_local_gates_passed | default(true)) | tojson }}`){% endif %}
-{% if architecture_audit is defined and architecture_audit and architecture_audit.unresolved_architecture_defects is defined and architecture_audit.unresolved_architecture_defects %}- Unresolved Step-5 defects: `{{ architecture_audit.unresolved_architecture_defects | tojson }}`
-{% endif %}{% if craft_audit is defined and craft_audit and craft_audit.unresolved_defects is defined and craft_audit.unresolved_defects %}- Unresolved Step-6 defects: `{{ craft_audit.unresolved_defects | tojson }}`
-{% endif %}- Optional review report path: `{{ review_path }}`
-- Declared `stop_conditions`: `{{ stop_conditions | list | tojson }}`
+Stage 3: Cycle settlement (`mode={{ mode | default("evolve") }}`, `scope={{ scope | default("major_structural") }}`).
+- Active candidate: `{{ (active_candidate_id | default(none)) or "none" }}` | worktree: `{{ (active_worktree_path | default(none)) or "(none)" }}`
+- Local verification passed: `{{ local_verification_passed | default(false) }}` | unresolved defects: `{{ (unresolved_defects | default([])) | length }}`
+- Optional review note path: `{{ review_path }}`
+{% if stop_conditions is defined and stop_conditions %}- Declared `stop_conditions`: `{{ stop_conditions | join("`, `") }}`
+{% endif %}
 
-Run `git status --short --ignored` and `git diff --stat` inside `{{ active_worktree_path | default(repository_root) }}` right now to confirm zero leftover `dist/`/`build/`/`*.egg-info`/`__pycache__` ghosts, zero unresolved Step-5/6 defects in `evolve` mode, 100% green Step-7 local gates, and strict adherence to `allow_remote_pr_actions`, then submit `{{ tool }}`:
-- `'promote_candidate'`: hand verified candidate{% if verification is defined and verification and verification.candidate_id is defined %} `#{{ verification.candidate_id }}`{% endif %} to the zero-poisoning 4-pass blind `Checker` (`finalize_session=true` concludes immediately once approved);
-- `'continue_iteration'`: continue refining if any gate, symmetric path, or craft detail is unfinished;
-- `'retire_candidate'`: archive `workspace.patch` and remove a superseded candidate worktree;
-- `'finish'`: request final blind `Checker` sign-off on an already-`'mature'` candidate when zero authorized work remains.
+Choose the action via `{{ tool }}`:
+- `promote_candidate`: hand `#candidate_id` to fresh zero-poisoning blind `Checker` (set `finalize_session=true` when this candidate completes the task).
+- `continue_iteration`: keep iterating if defects or failing checks remain.
+- `retire_candidate`: archive patch and discard a falsified candidate worktree.
+- `finish`: conclude once a verified `mature` candidate already satisfies the task.

@@ -83,6 +83,9 @@ def restore_from_checkpoint(
         item_id: hint.model_copy(deep=True)
         for item_id, hint in checkpoint.experiment_queue_hints.items()
     }
+    subflow.calibration_history = [
+        dict(entry) for entry in checkpoint.experiment_calibration_history[-12:]
+    ]
     priority_owners = {
         entry.owner for entry in checkpoint.interrupted_runs.values() if entry.owner is not None
     }

@@ -10,12 +10,11 @@ SPDX-FileCopyrightText: Copyright contributors to the ForeRSI project
 {% if parent_kb_dirs and (parent_kb_dirs | length) > 1 %}- Parent `knowledge_base/` directories: {% for pid, pdir in parent_kb_dirs %}`#{{ pid }}`=`{{ pdir }}`{% if not loop.last %}, {% endif %}{% endfor %}
 {% elif parent_kb_dir %}- Parent `knowledge_base/`: `{{ parent_kb_dir }}`
 {% endif %}{% if baseline_kb_dir %}- Baseline `#0` `knowledge_base/`: `{{ baseline_kb_dir }}`
-{% endif %}{% if record_path %}- Batch record: `{{ record_path }}`
+{% endif %}{% if record_path %}- Batch record (deliverable under audit, not ground truth): `{{ record_path }}`
 {% endif %}{% if sync_target_dir %}- Formal write-back target on approval: `{{ sync_target_dir }}`
 {% endif %}{% if stop_conditions %}- Whole-task `stop_conditions`: `{{ stop_conditions | list | tojson }}`
 {% endif %}{% if confirmed_stop_condition %}- Proposed `confirmed_stop_condition`: `{{ confirmed_stop_condition }}`
-{% endif %}- `Curator` claim (untrusted; verify against raw files): {{ analysis_summary }}
-{% if tree_diff %}
+{% endif %}{% if tree_diff %}
 Deterministic entry diff vs comparison tree:
 {% for line in tree_diff.to_markdown_lines() %}{{ line }}
 {% endfor %}{% endif %}
@@ -23,4 +22,10 @@ Curation pool:
 {% for item in pool_items %}- `#{{ item.exploration_id }}` `{{ item.name }}` (`{{ item.status }}`, parents={{ item.parent_exploration_ids }}){% if item.experiment_summary %}: {{ item.experiment_summary }}{% endif %}
 {% endfor %}
 
-Do NOT trust `Curator`'s summary, `record.md`, or `--reference` `report.md` digests. Re-anchor your blind audit on direct primary-source verification, mechanism depth, and signal-to-noise discipline: read `{{ task_file }}` and every added, updated, and pruned entry in full (comparing `diff -ru` against {% if parent_kb_dirs and (parent_kb_dirs | length) > 1 %}every parent `knowledge_base/` directory{% else %}`{{ parent_kb_dir or baseline_kb_dir }}`{% endif %}), verify referenced upstream source code, papers, and raw `--reference` `artifacts/` / `lineage.sqlite3` / workspaces directly, confirm community methods are framed with their underlying assumptions and remaining headroom to the task's true ceiling rather than shallow summaries, confirm zero single-incident paths/magic numbers or duplicate bloat remain, and verify any `sync_target_dir` matches the task's authorized target before calling `{{ tool }}(approved=..., summary=..., confirmed_stop_condition=...)` (setting `confirmed_stop_condition` only when `is_finish` and `approved=true` and an exact declared string in `stop_conditions` holds).
+{% include "principles/core_principles.j2" %}
+
+Blind curation audit rules:
+- Read `{{ task_file }}` and every added, updated, and pruned entry in full (`diff -ru` against {% if parent_kb_dirs and (parent_kb_dirs | length) > 1 %}every parent `knowledge_base/` directory{% else %}`{{ parent_kb_dir or baseline_kb_dir }}`{% endif %}).
+- Verify referenced upstream source code, papers, and raw `--reference` `artifacts/` / `lineage.sqlite3` / workspaces directly instead of trusting summaries.
+- Confirm methods are framed with their assumptions and remaining ceiling headroom, zero single-incident paths/magic numbers or duplicate bloat remain, and any `sync_target_dir` matches the task's authorized target.
+- Submit via `{{ tool }}(approved=..., summary=..., confirmed_stop_condition=...)` (setting `confirmed_stop_condition` only when `is_finish` and `approved=true` and an exact declared string holds).

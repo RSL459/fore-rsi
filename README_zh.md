@@ -197,7 +197,7 @@ forersi delete --session sglang-throughput
 | Explorer | 分析问题与已有证据，提出并实现候选方案，根据实验数据总结结论 |
 | Checker | 对照任务约束与实验证据，独立审查候选方案、代码改动、测试规则与结束条件 |
 | Experimenter | 管理实验资源，执行评测并确认清理干净，提交结构化的实验结果 |
-| Watchdog | 作为团队的五步质量把关与策略中枢，对照外部前沿方案与真实上限核验任务约束和评测一致性，向队友发出纠偏提醒，并可直接修改共享脚本、工作区或知识库，改动交由内部独立盲审 Checker 核验后生效 |
+| Watchdog | 巡查原始对话轨迹、任务约束与评测一致性，向队友发送纠偏提醒，在隔离暂存区修复当前会话的共享脚本与探索池状态（经独立盲审 Checker 确认后生效），并作为会话内唯一知识维护者整理知识库 |
 
 ### 工作流层：监督与改进工作流
 
@@ -225,7 +225,7 @@ forersi delete --session sglang-throughput
 | `task-default` | 通用任务工作流（`Coordinator`、`Explorer`、`Experimenter`，自动挂载伴随 `Checker` 与 `Watchdog` 子工作流），适用于软件工程、算法研发与开放式课题探索 |
 | `task-inference` | 推理优化任务工作流，围绕目标模型、芯片与真实并发负载协同优化权重/草稿模型、算子、调度、显存管理与通信，交付定制推理代码 |
 | `rsi-default` | 三角色工作流演进工作流（`Coordinator`、`Supervisor`、`Checker`），监督真实任务运行并迭代产出可复用的工作流目录 |
-| `forersi-maintain` | 三角色仓库维护工作流（`Coordinator`、`Maintainer`、`Checker`，配套可独立调用的 `.agents/skills/forersi-maintain/SKILL.md`），在隔离 Git worktree 中将迭代成果重构合并回 ForeRSI 仓库，或执行四遍完整模块 PR 审查 |
+| `forersi-maintain` | 三角色仓库维护工作流（`Coordinator`、`Maintainer`、`Checker`，配套 `.agents/skills/forersi-maintain/SKILL.md` 与 `scripts/verify_local.py`），在隔离 Git worktree 中将迭代成果重构合并回 ForeRSI 仓库，或执行完整模块盲审 PR 审查 |
 | `sidecar-checker`、`sidecar-watchdog`、`sidecar-knowledge` | 伴随式验证盲审、轨迹巡检与知识编纂工作流，既可在任务会话内自动挂载运行，也可配合 `--reference` 独立运行 |
 | `<dir>` 或 `<file.py>` | 加载本地工作流目录、Python 文件或 `module:ClassName` 目标，编写方式见[工作流架构与自定义扩展](docs/workflows_zh.md) |
 

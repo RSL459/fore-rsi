@@ -87,7 +87,6 @@ class AgentRuntime(ABC):
         agent_name: str,
         tool_mcp_host: ToolMcpHost,
         tools: Sequence[AgentTool] = (),
-        full_filesystem_access: bool = False,
         extra_directories: Sequence[Path] = (),
     ) -> None:
         """Bind member identity, MCP tool definitions, and storage paths without starting processes.
@@ -103,7 +102,6 @@ class AgentRuntime(ABC):
         # Native session pickers list conversations across workflows; prefix with session and workgroup.
         self.session_display_name = f"{self.terminal_session_name}/{workgroup_name}/{agent_name}"
         self.workflow_directory = workflow_directory
-        self.full_filesystem_access = bool(full_filesystem_access)
         self.extra_directories: tuple[Path, ...] = tuple(
             dict.fromkeys(Path(directory).expanduser().resolve() for directory in extra_directories)
         )
@@ -1392,7 +1390,6 @@ class AgentRuntime(ABC):
         model: str | None = None,
         effort: ReasoningEffort | None = None,
         timeout_seconds: float | None = DEFAULT_EPHEMERAL_TIMEOUT_SECONDS,
-        full_filesystem_access: bool = False,
         extra_directories: Sequence[Path] = (),
     ) -> EphemeralSubagentResult:
         """Execute a one-shot headless non-interactive subagent turn without persisting sessions."""
@@ -1403,7 +1400,6 @@ class AgentRuntime(ABC):
             model,
             effort,
             timeout_seconds,
-            full_filesystem_access,
             extra_directories,
         )
         raise NotImplementedError(

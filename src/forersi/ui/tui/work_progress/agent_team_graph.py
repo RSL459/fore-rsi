@@ -1486,6 +1486,12 @@ def build_agent_team_snapshot(
             for raw_id in ready_list:
                 if raw_id is not None and str(raw_id) and str(raw_id) not in pending_conclusion_ids:
                     pending_conclusion_ids.append(str(raw_id))
+        if isinstance(deferred_pubs := raw_checkpoint.get("pending_baseline_publications"), list):
+            for raw_pub in deferred_pubs:
+                if isinstance(raw_pub, Mapping):
+                    pub_id = raw_pub.get("item_id")
+                    if pub_id is not None and str(pub_id) and str(pub_id) not in pending_conclusion_ids:
+                        pending_conclusion_ids.append(str(pub_id))
         if isinstance(runs := raw_checkpoint.get("interrupted_runs"), Mapping):
             for item_id_key, run_val in runs.items():
                 if not isinstance(run_val, Mapping):

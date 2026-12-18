@@ -75,17 +75,7 @@ from forersi.workflows.sidecar.checker import (
 )
 from forersi.workflows.sidecar.checker.attach import AttachedCheckerSidecar
 from forersi.workflows.sidecar.watchdog import (
-    ATTACHED_WATCHDOG_SIDECAR_NAME,
-)
-from forersi.workflows.sidecar.watchdog import (
     PROMPTS_DIR as SIDECAR_WATCHDOG_PROMPTS_DIR,
-)
-from forersi.workflows.sidecar.watchdog.agents.auditor.audit_marker import (
-    clear_watchdog_audit_active_marker,
-    reconcile_watchdog_audit_marker,
-)
-from forersi.workflows.sidecar.watchdog.agents.auditor.baseline_snapshot import (
-    rollback_orphaned_watchdog_baseline,
 )
 from forersi.workflows.sidecar.watchdog.attach import run_attached_watchdog_sidecar
 
@@ -143,7 +133,7 @@ class TaskDefaultWorkflow(TaskPoolWorkflow):
     Coordinator      --> parse user prompts / `--task` file into versioned `TaskSubmission`s
     Explorer         --> study codebase/literature, propose directions, implement changes, conclude items
     Experimenter     --> triage & rank pending menu, lease resources, run commands, & report metrics
-    sidecar-checker  --> Step-1 isolated `Verifier` probe + Step-2 blind `Checker` batch sign-off
+    sidecar-checker  --> 1-step isolated cross-family blind `Checker` verification & sign-off
     sidecar-watchdog --> zero-idle-token `Auditor` telemetry pulses + blind-checked `Checker` repairs
     """
 
@@ -188,8 +178,6 @@ class TaskDefaultWorkflow(TaskPoolWorkflow):
         self.watchdog_wake_settled_target: int | None = None
         self.watchdog_last_review_elapsed_seconds: float | None = None
         self.watchdog_foundation_audited = False
-        self.watchdog_audit_in_progress = False
-        self.watchdog_resume_interrupted_audit = False
         self.base_prompts_dirs = tuple(
             dict.fromkeys(
                 Path(p).resolve()
@@ -239,9 +227,6 @@ class TaskDefaultWorkflow(TaskPoolWorkflow):
             workspace_id,
             parent_prompts_getter=self.active_prompts_dirs,
             conversation_records_getter=self.conversation_records,
-            active_concluders_checker=lambda: (
-                hasattr(self, "exploration") and self.exploration.has_active_concluders()
-            ),
             validate_conclusion_fn=lambda *, item, publish, is_finish, approved, adopted_conditions, conclusion: (
                 self.validate_conclusion_submission(
                     item,
@@ -310,7 +295,6 @@ class TaskDefaultWorkflow(TaskPoolWorkflow):
         self.subflows_restored = not self.resume
 
         if self.resume:
-            self.reclaim_orphaned_watchdog_edits()
             self.prepare_resumed_identities()
             if (existing_revision := self.task.current_task) is not None:
                 await self.apply_saved_task_quotas(existing_revision)
@@ -595,30 +579,16 @@ class TaskDefaultWorkflow(TaskPoolWorkflow):
                     status=target_status,
                     branch_stop_reason=stop.reason,
                 )
-        companion_watchdog_dir = (
-            session_directory
-            / WorkflowConfig.SUBWORKFLOWS_DIR_NAME
-            / ATTACHED_WATCHDOG_SIDECAR_NAME
-        )
-        rollback_orphaned_watchdog_baseline(companion_watchdog_dir, session_directory)
-        audit_live, marker_sidecar_dir = reconcile_watchdog_audit_marker(session_directory)
-        resolved_companion = companion_watchdog_dir.resolve()
-        if not audit_live:
-            if marker_sidecar_dir is not None and marker_sidecar_dir != resolved_companion:
-                rollback_orphaned_watchdog_baseline(marker_sidecar_dir, session_directory)
-            clear_watchdog_audit_active_marker(session_directory)
-        elif marker_sidecar_dir == resolved_companion:
-            clear_watchdog_audit_active_marker(session_directory)
         updated_ckpt = checkpoint.model_copy(
             update={
                 "reference_profile_needs_refresh": False,
                 "reference_runbook_needs_refresh": False,
                 "watchdog_next_interval_seconds": None,
                 "watchdog_wake_settled_target": None,
-                "watchdog_audit_in_progress": False,
                 "settled_since_watchdog": 0,
                 "explorer_pool_slots": [],
                 "pending_conclusion_items": [],
+                "pending_baseline_publications": [],
                 "pending_implementation_items": [],
                 "pending_implementation_feedback": {},
                 "pending_continuation_parents": [],
@@ -647,8 +617,6 @@ class TaskDefaultWorkflow(TaskPoolWorkflow):
             self.checkpoint.watchdog_last_review_elapsed_seconds
         )
         self.watchdog_foundation_audited = self.checkpoint.watchdog_foundation_audited
-        self.watchdog_resume_interrupted_audit = self.checkpoint.watchdog_audit_in_progress
-        self.watchdog_audit_in_progress = False
         self.agent_scheduler.agent_name_counters.update(self.checkpoint.agent_name_counters)
         if self.checkpoint.coordinator_name is not None:
             self.workgroups.global_workgroup.saved_agent_names[CoordinatorAgent.role_name] = (
@@ -739,9 +707,6 @@ class TaskDefaultWorkflow(TaskPoolWorkflow):
                         self.watchdog_last_review_elapsed_seconds
                     ),
                     "watchdog_foundation_audited": self.watchdog_foundation_audited,
-                    "watchdog_audit_in_progress": (
-                        self.watchdog_audit_in_progress or self.watchdog_resume_interrupted_audit
-                    ),
                     "pending_agent_inboxes": pending_inboxes,
                     "retired_records": retired_records,
                 }
@@ -762,18 +727,17 @@ class TaskDefaultWorkflow(TaskPoolWorkflow):
             watchdog_wake_settled_target=self.watchdog_wake_settled_target,
             watchdog_last_review_elapsed_seconds=self.watchdog_last_review_elapsed_seconds,
             watchdog_foundation_audited=self.watchdog_foundation_audited,
-            watchdog_audit_in_progress=(
-                self.watchdog_audit_in_progress or self.watchdog_resume_interrupted_audit
-            ),
             settled_since_watchdog=self.exploration.settled_since_watchdog,
             experimenter_pool_agents=self.experiments.snapshot_agent_names(),
             explorer_pool_slots=self.exploration.snapshot_slot_checkpoints(),
             pending_conclusion_items=self.exploration.snapshot_pending_conclusions(),
+            pending_baseline_publications=self.exploration.snapshot_pending_baseline_publications(),
             pending_implementation_items=self.exploration.snapshot_pending_implementations(),
             pending_implementation_feedback=self.exploration.snapshot_pending_implementation_feedback(),
             pending_continuation_parents=list(self.exploration.pending_continuation_parents),
             requested_directions=list(self.exploration.requested_directions),
             experiment_queue_hints=self.experiments.snapshot_queue_hints(),
+            experiment_calibration_history=self.experiments.snapshot_calibration_history(),
             interrupted_runs=self.experiments.snapshot_interrupted_runs(),
             pending_agent_inboxes=pending_inboxes,
             retired_records=retired_records,
@@ -876,6 +840,35 @@ class TaskDefaultWorkflow(TaskPoolWorkflow):
         self.save_checkpoint()
         return scheduled
 
+    def ensure_watchdog_last_review_elapsed(self) -> float:
+        """Initialize and return `watchdog_last_review_elapsed_seconds` for stall tracking."""
+        if self.watchdog_last_review_elapsed_seconds is None:
+            self.watchdog_last_review_elapsed_seconds = self.task.elapsed_seconds
+            self.save_checkpoint()
+        return self.watchdog_last_review_elapsed_seconds
+
+    def record_watchdog_audit_started(self) -> None:
+        """Reset pending Watchdog wakeup counters when a new audit cycle begins."""
+        self.watchdog_next_interval_seconds = None
+        self.watchdog_wake_settled_target = None
+        if hasattr(self, "exploration"):
+            self.exploration.settled_since_watchdog = 0
+        self.save_checkpoint()
+
+    def record_watchdog_audit_completed(
+        self,
+        *,
+        next_review_after_seconds: int | None = None,
+        wake_after_settled_nodes: int | None = None,
+    ) -> None:
+        """Record Watchdog completion timestamps and next wakeup schedule cleanly."""
+        self.watchdog_foundation_audited = True
+        self.watchdog_last_review_elapsed_seconds = self.task.elapsed_seconds
+        self.configure_watchdog_wakeup(
+            next_review_after_seconds=next_review_after_seconds,
+            wake_after_settled_nodes=wake_after_settled_nodes,
+        )
+
     @staticmethod
     def same_task_requirements(
         first: TaskRevision | None,
@@ -964,7 +957,7 @@ class TaskDefaultWorkflow(TaskPoolWorkflow):
                 ):
                     continue
                 if member in self.agent_scheduler.active_agents:
-                    await self.deliver_agent_notice(member, notice, steer=True)
+                    await self.deliver_agent_notice(member, notice, sender=sender_label, steer=True)
                 elif member.state != AgentState.FAILED:
                     member.add_to_inbox(notice, sender=sender_label)
                     stashed_saved = True
@@ -1441,55 +1434,29 @@ class TaskDefaultWorkflow(TaskPoolWorkflow):
         await self.sync_live_overlay_team()
         return overlay
 
-    def reclaim_orphaned_watchdog_edits(self) -> None:
-        """Roll back any crash-orphaned companion or dead standalone Watchdog baseline before resume."""
-        companion_watchdog_dir = (
-            self.session_directory
-            / WorkflowConfig.SUBWORKFLOWS_DIR_NAME
-            / ATTACHED_WATCHDOG_SIDECAR_NAME
-        )
-        rollback_orphaned_watchdog_baseline(companion_watchdog_dir, self.session_directory)
-        audit_live, dead_sidecar_dir = reconcile_watchdog_audit_marker(self.session_directory)
-        if (
-            not audit_live
-            and dead_sidecar_dir is not None
-            and dead_sidecar_dir != companion_watchdog_dir.resolve()
-        ):
-            rollback_orphaned_watchdog_baseline(dead_sidecar_dir, self.session_directory)
-
     async def watch_workflow_switches(self) -> None:
         """Watch `<session>/runtime/.workflow-switch` for live workflow directory switches."""
         request_file = self.workflow_switch_request_path(self.session_directory)
         while not self.shutting_down:
-            if request_file.is_file() and not self.watchdog_audit_in_progress:
-                audit_live, dead_sidecar_dir = reconcile_watchdog_audit_marker(
-                    self.session_directory
-                )
-                if not audit_live and dead_sidecar_dir is not None:
-                    rollback_orphaned_watchdog_baseline(dead_sidecar_dir, self.session_directory)
-                if not audit_live and request_file.is_file():
+            if request_file.is_file():
+                raw_target = ""
+                try:
+                    raw_target = request_file.read_text(encoding="utf-8", errors="replace").strip()
+                except OSError:
                     raw_target = ""
+                finally:
+                    request_file.unlink(missing_ok=True)
+                if raw_target:
                     try:
-                        raw_target = request_file.read_text(
-                            encoding="utf-8", errors="replace"
-                        ).strip()
-                    except OSError:
-                        raw_target = ""
-                    finally:
-                        request_file.unlink(missing_ok=True)
-                    if raw_target:
-                        try:
-                            await self.activate_workflow_directory(Path(raw_target))
-                        except Exception as error:
-                            tb = traceback.format_exc()
-                            logger.warning(
-                                "Rejected live workflow switch to {}: {}", raw_target, error
-                            )
-                            self.write_workflow_switch_state(
-                                "rejected",
-                                workflow_dir=Path(raw_target).expanduser(),
-                                error=tb,
-                            )
+                        await self.activate_workflow_directory(Path(raw_target))
+                    except Exception as error:
+                        tb = traceback.format_exc()
+                        logger.warning("Rejected live workflow switch to {}: {}", raw_target, error)
+                        self.write_workflow_switch_state(
+                            "rejected",
+                            workflow_dir=Path(raw_target).expanduser(),
+                            error=tb,
+                        )
             await asyncio.sleep(WorkflowConfig.STOP_POLL_INTERVAL_SECONDS)
 
     def apply_active_overlay_assets(self) -> None:

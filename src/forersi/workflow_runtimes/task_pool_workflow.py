@@ -88,18 +88,22 @@ from forersi.workflow_runtimes.workspace_patches import reclaim_retired_workspac
 CoordinatorT = TypeVar("CoordinatorT", bound="BaseAgent")
 
 OPERATOR_INTENT_FILENAME = "operator_intent.md"
+DECISION_LEDGER_FILENAME = "decision_ledger.md"
 OPERATOR_INTENT_STATE_FILENAME = ".operator-intent-revision.json"
 COORDINATOR_PROMPTS_FILENAME = ".coordinator-prompts.jsonl"
 LEAD_STANDBY_ROLE_NAMES: frozenset[str] = frozenset(
-    {"Supervisor", "Maintainer", "Checker", "Verifier", "Watchdog", "Auditor", "Curator"}
+    {"Supervisor", "Maintainer", "Checker", "Watchdog", "Auditor", "Curator"}
 )
 
 __all__ = [
     "COORDINATOR_PROMPTS_FILENAME",
+    "DECISION_LEDGER_FILENAME",
     "BaseCoordinatorAgent",
     "TaskPoolWorkflow",
+    "append_decision_ledger_entry",
     "commit_coordinator_task_submission",
     "coordinator_transcript_paths",
+    "decision_ledger_file_path",
     "enqueue_coordinator_prompt",
     "operator_intent_digest",
     "operator_intent_file_path",
@@ -1202,6 +1206,46 @@ def enqueue_coordinator_prompt(session_directory: Path, prompt: str) -> bool:
 def operator_intent_file_path(session_directory: Path) -> Path:
     """Return `<session>/shared/operator_intent.md` holding durable user-to-Coordinator directives."""
     return (session_directory / "shared" / OPERATOR_INTENT_FILENAME).resolve()
+
+
+def decision_ledger_file_path(session_directory: Path) -> Path:
+    """Return `<session>/shared/decision_ledger.md` recording WHY candidates were promoted or retired."""
+    return (session_directory / "shared" / DECISION_LEDGER_FILENAME).resolve()
+
+
+def append_decision_ledger_entry(
+    session_directory: Path,
+    *,
+    candidate_id: str,
+    title: str,
+    outcome: str,
+    rationale: str,
+    invariant_note: str | None = None,
+) -> Path:
+    """Append a concise WHY-focused decision entry to `<session>/shared/decision_ledger.md`."""
+    target = decision_ledger_file_path(session_directory)
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    header = (
+        "# Decision and Historical Rationale Ledger\n\n"
+        "Concise record of WHY prior candidates or changes were promoted or retired so future "
+        "iterations preserve real invariants and never repeat solved mistakes.\n"
+    )
+    existing = ""
+    if target.is_file():
+        with suppress(OSError):
+            existing = target.read_text(encoding="utf-8")
+    body = existing.rstrip() if existing.strip() else header.rstrip()
+    stamp = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%SZ")
+    clean_title = " ".join(title.split())[:120]
+    clean_rationale = " ".join(rationale.split())[:400]
+    lines = [
+        f"\n\n## #{candidate_id} {clean_title} ({outcome}, {stamp})",
+        f"- Why: {clean_rationale}",
+    ]
+    if invariant_note and invariant_note.strip():
+        lines.append(f"- Preserve / do-not-repeat: {' '.join(invariant_note.split())[:300]}")
+    write_private_text(target, body + "\n".join(lines) + "\n")
+    return target
 
 
 def read_operator_intent_revision(session_directory: Path) -> int:

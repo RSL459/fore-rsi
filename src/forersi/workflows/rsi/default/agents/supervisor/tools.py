@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import inspect
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar, Literal
@@ -28,10 +28,8 @@ from forersi.workflow_runtimes.exploration_pool import (
     ExplorationItem,
     ExplorationSubmission,
 )
-from forersi.workflow_runtimes.knowledge_base import (
-    KNOWLEDGE_BASE_DIR_NAME,
-    validate_knowledge_tree,
-)
+from forersi.workflow_runtimes.hygiene import check_workflow_hygiene
+from forersi.workflow_runtimes.knowledge_base import KNOWLEDGE_BASE_DIR_NAME
 from forersi.workflow_runtimes.knowledge_trees import copy_knowledge_tree
 from forersi.workflow_runtimes.loader import (
     copy_workflow_tree,
@@ -41,7 +39,6 @@ from forersi.workflow_runtimes.loader import (
 )
 from forersi.workflow_runtimes.session_monitor import filter_non_report_primary_paths
 from forersi.workflow_runtimes.types import RequiredText
-from forersi.workflows.maintain.craft_audit import audit_fore_rsi_craft
 
 if TYPE_CHECKING:
     from ...workflow import RsiDefaultWorkflow
@@ -49,24 +46,22 @@ if TYPE_CHECKING:
 
 __all__ = [
     "DeepIssueExcavation",
-    "PrimaryEvidenceCheck",
-    "ResearchDynamicsDiagnosis",
+    "EvidenceAndDynamicsReview",
     "SupervisionAction",
     "SupervisionTurnDecision",
-    "WorkflowArchitectureAndCraftAudit",
     "WorkflowChangeExecution",
     "WorkflowDeploymentMode",
     "WorkflowDesignPlan",
     "commit_supervision_turn",
     "create_workflow_candidate",
+    "measure_workflow_prompt_volume",
     "require_candidate_item",
     "resolve_parent_workspace_path",
     "validate_deep_issue_excavation",
-    "validate_primary_evidence_check",
-    "validate_research_dynamics_diagnosis",
-    "validate_workflow_architecture_and_craft_audit",
+    "validate_evidence_and_dynamics_review",
     "validate_workflow_change_execution",
     "validate_workflow_design_plan",
+    "verify_workflow_directory",
 ]
 
 type SupervisionAction = Literal[
@@ -85,20 +80,20 @@ type WorkflowDeploymentMode = Literal[
 ]
 
 
-class PrimaryEvidenceCheck(BaseModel):
-    """Step-1 primary evidence check verifying raw inner transcripts, evaluation completeness, and prior candidate effect."""
+class EvidenceAndDynamicsReview(BaseModel):
+    """Step-1 merged primary evidence audit and research-dynamics diagnosis."""
 
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
-    tool_name: ClassVar[str] = "submit_primary_evidence_check"
+    tool_name: ClassVar[str] = "submit_evidence_and_dynamics_review"
 
     inspected_files: list[str] = Field(
         default_factory=list,
-        description="Absolute paths of raw inner transcripts, evaluation logs, deliverables, or source files read firsthand in Step 1.",
+        description="Absolute paths of raw inner transcripts, evaluation logs, deliverables, or source files read firsthand.",
     )
     evaluation_complete_and_accurate: bool = Field(
         description=(
             "True only when `#0` and candidate runs verify the complete target workload or "
-            "deliverable criteria accurately without premature cutoffs, missing samples, or disallowed shortcuts."
+            "deliverable criteria accurately without premature cutoffs, missing samples, or shortcuts."
         )
     )
     inaccurate_node_ids: list[str] = Field(
@@ -111,20 +106,32 @@ class PrimaryEvidenceCheck(BaseModel):
             "primary_metric_making_substantive_gains",
         ),
         description=(
-            "True only when recent settled inner nodes are delivering meaningful forward gains toward "
-            "the task's true performance, generalization, or design/UX ceiling rather than stalling in shallow tweaks."
+            "True when recent settled inner nodes deliver meaningful forward progress toward the "
+            "task's performance, generalization, or design/UX ceiling."
         ),
     )
     prior_workflow_effect: RequiredText = Field(
-        description="Concrete factual assessment of how the currently running workflow affected inner agent behavior and outcome gains."
+        description="Factual assessment of how the currently running workflow affected inner agent behavior and outcomes."
+    )
+    exploration_depth_assessment: RequiredText = Field(
+        description="Whether Explorers build on strong open-source floors and multi-step foundations or stall in shallow local tweaks."
+    )
+    synthesis_and_speed_assessment: RequiredText = Field(
+        description="Whether complementary `mature` wins merge promptly and `shared/` fast checks eliminate slow evaluation waits."
+    )
+    resource_and_deliverable_assessment: RequiredText = Field(
+        description="Health of role quotas, execution slots, disk headroom, continuous conversations, code quality, and deliverables."
     )
     discovered_issues: list[str] = Field(
         default_factory=list,
-        description=(
-            "Every concrete flaw, code smell, evaluation quirk, unmerged win, slow turnaround step, "
-            "quota mismatch, overstated knowledge entry, or rough deliverable detail spotted in Step 1 "
-            "(any non-empty entry triggers comprehensive deep-issue excavation)."
-        ),
+        description="Concrete workflow, evaluation, synthesis, turnaround, quota, or deliverable issues spotted in Step 1.",
+    )
+    requires_workflow_change: bool = Field(
+        description="True when modifying reusable workflow code, prompts, or built-in `knowledge_base/` is warranted this turn."
+    )
+    target_bottleneck_summary: str | None = Field(
+        default=None,
+        description="Root-cause mechanism to fix when `requires_workflow_change=True`.",
     )
 
     @property
@@ -133,57 +140,8 @@ class PrimaryEvidenceCheck(BaseModel):
         return self.primary_objective_making_substantive_gains
 
 
-class ResearchDynamicsDiagnosis(BaseModel):
-    """Step-2 structured diagnosis across exploration depth, synthesis, feedback speed, and resources."""
-
-    model_config = ConfigDict(extra="forbid")
-    tool_name: ClassVar[str] = "submit_research_dynamics_diagnosis"
-
-    exploration_depth_assessment: RequiredText = Field(
-        description=(
-            "Whether inner Explorers decompose high-ceiling multi-step designs into verified "
-            "`mature` stepping stones (`adopted_conditions=[]`) or hide in safe local tweaks."
-        )
-    )
-    synthesis_assessment: RequiredText = Field(
-        description=(
-            "Whether complementary `mature` wins across sub-problems, design surfaces, or fast "
-            "screens are merged promptly into one verified trunk."
-        )
-    )
-    feedback_speed_assessment: RequiredText = Field(
-        description=(
-            "Whether fast offline checks, warm reusable setups, and progressive screens eliminate "
-            "cold-start waits and wasted queue time."
-        )
-    )
-    resource_and_deliverable_assessment: RequiredText = Field(
-        description=(
-            "Whether role quotas, compute/execution slots, SSD headroom, continuous conversations, "
-            "and human-facing deliverables/reports/charts are healthy and free of clutter."
-        )
-    )
-    discovered_issues: list[str] = Field(
-        default_factory=list,
-        description=(
-            "Any workflow, coordination, turnaround, quota, code-craft, or deliverable issue "
-            "uncovered across the four dimensions (triggers deep-issue excavation whenever non-empty)."
-        ),
-    )
-    requires_workflow_change: bool = Field(
-        description=(
-            "True whenever evaluation results are inaccurate, the primary objective is plateauing on "
-            "the active workflow version, synthesis is blocked, or a workflow/session improvement is needed."
-        )
-    )
-    target_bottleneck_summary: str | None = Field(
-        default=None,
-        description="Exact root-cause mechanism to fix when `requires_workflow_change=True`.",
-    )
-
-
 class DeepIssueExcavation(BaseModel):
-    """Dedicated deep-sweep step triggered whenever ANY issue, anomaly, stagnation, or correction is discovered."""
+    """Conditional Step-2 canary sweep across untouched collaborating roles and earlier records."""
 
     model_config = ConfigDict(extra="forbid")
     tool_name: ClassVar[str] = "submit_deep_issue_excavation"
@@ -197,72 +155,61 @@ class DeepIssueExcavation(BaseModel):
     )
     earlier_missed_issues: list[str] = Field(
         default_factory=list,
-        description=(
-            "Concrete earlier-turn or sibling defects uncovered across collaborating roles, "
-            "evaluation harnesses, `knowledge_base/`, or symmetric lifecycle paths."
-        ),
+        description="Concrete earlier-turn or sibling defects uncovered across collaborating roles or symmetric paths.",
     )
     deeper_root_cause: RequiredText = Field(
-        description=(
-            "Underlying structural workflow, code, or incentive root cause explaining why the "
-            "discovered issue and all earlier missed sibling issues occurred."
-        ),
+        description="Underlying structural workflow, code, or incentive root cause explaining the discovered issues."
     )
     unified_fix_surfaces: list[str] = Field(
         default_factory=list,
-        description=(
-            "Complete list of workflow Python hooks, collaborating `.j2` role prompts, and symmetric "
-            "paths to fix together in one clean cut."
-        ),
+        description="Complete list of workflow Python hooks, collaborating `.j2` prompts, and symmetric paths to fix together.",
     )
     requires_workflow_change: bool = Field(
         description=(
-            "True whenever workflow authoring/deployment is required (must stay True when Step 2 "
-            "set `requires_workflow_change=True`, and escalates False -> True whenever deep excavation "
-            "uncovers an upstream workflow defect)."
+            "True whenever workflow authoring/deployment is needed after deep inspection; "
+            "may be set back to False if deep reads show the issue belongs to current-session state or already resolved."
         ),
     )
 
 
 class WorkflowDesignPlan(BaseModel):
-    """Principle-guided blank-slate design step executed after comprehensive discovery and before editing workflow files."""
+    """Principle-guided blank-slate design step executed before editing workflow files."""
 
     model_config = ConfigDict(extra="forbid")
     tool_name: ClassVar[str] = "submit_workflow_design_plan"
 
+    is_structural_change: bool = Field(
+        default=True,
+        description=(
+            "True for structural Python, multi-role, lifecycle, or cross-module edits (runs pre-edit "
+            "cross-family Socratic check); False for narrow prompt wording or knowledge-base fixes."
+        ),
+    )
     root_causes_addressed: list[str] = Field(
         default_factory=list,
         description="All initial findings and excavated earlier/sibling root causes resolved together by this design.",
     )
     historical_designs_and_pitfalls_checked: RequiredText = Field(
         description=(
-            "Historical rationale (`git log -S/-L`, child workflow template/hook inheritance, hot-switch "
-            "contracts) protected by existing code plus previously falsified pitfalls (`retired` workflow "
-            "candidates, `runtime/workflow_archive/`, `--reference` postmortems, `meta-knowledge/`) avoided."
+            "Historical rationale (`git log -S/-L`, child template/hook inheritance, hot-switch "
+            "contracts) protected by existing code plus previously falsified pitfalls avoided."
         ),
     )
     three_way_ownership_plan: RequiredText = Field(
         description=(
-            "Exact blank-slate partition across single-owner workflow Python sub-modules/hooks (splitting "
-            "multi-responsibility god-files and lifting shared parsers/state-machine helpers into one owner), "
-            "concise principle-level `.j2` role prompts, and autonomous self-repair / `knowledge_base/`."
+            "Clean blank-slate partition across single-owner workflow Python modules/hooks, "
+            "concise `.j2` role prompts (template inheritance), and `knowledge_base/`."
         ),
     )
     optimization_task_agnostic_check: RequiredText = Field(
-        description=(
-            "Verification that general workflow mechanics and prompts hold naturally across disparate "
-            "optimization tasks (such as inference, design, and Kaggle) and scale cleanly over the next 6 months."
-        ),
+        description="Verification that general workflow mechanics hold across disparate tasks (`inference`, `design`, `Kaggle`)."
     )
     superseded_rules_or_shims_to_delete: list[str] = Field(
         default_factory=list,
-        description="Stacked prompt exceptions, redundant helpers, or legacy shims verified safe to subtract in the same cut.",
+        description="Stacked prompt rules, redundant helpers, or legacy shims to subtract in the same cut.",
     )
     forward_simulation_and_verification_plan: RequiredText = Field(
-        description=(
-            "Adversarial multi-hour multi-agent incentive check plus exact local Bash verification "
-            "commands and inner-session deployment boundary."
-        ),
+        description="Adversarial multi-hour multi-agent check plus exact local Bash verification and deployment plan."
     )
 
 
@@ -286,56 +233,23 @@ class WorkflowChangeExecution(BaseModel):
     deployment_mode: WorkflowDeploymentMode = Field(
         description="How the candidate was applied: 'hot_switch', 'resume_reload', 'clean_relaunch', 'ready_for_promotion', or 'retire_falsified'."
     )
+    deployed_inner_session: str | None = Field(
+        default=None,
+        description="Inner session name or directory launched or switched in this step (required for `deployment_mode='clean_relaunch'` so budgets and shutdown track it immediately).",
+    )
     expected_behavior_shift: RequiredText = Field(
         description="Observable change in inner agent behavior and target outcome advance rate expected on the next wakeup."
     )
 
 
-class WorkflowArchitectureAndCraftAudit(BaseModel):
-    """Post-edit full-module reading, dead-code subtraction, and single-owner architecture audit."""
-
-    model_config = ConfigDict(extra="forbid")
-    tool_name: ClassVar[str] = "submit_workflow_architecture_and_craft_audit"
-
-    inspected_candidate_modules: list[str] = Field(
-        default_factory=list,
-        description="Complete candidate `.py`, `.j2`, or `knowledge_base/` files read end to end after editing.",
-    )
-    dead_and_redundant_code_cleanup_check: RequiredText = Field(
-        description=(
-            "Caller trace across candidate workflow Python modules, `.j2` variables, `knowledge_base/` "
-            "helpers, and `__all__` exports—confirming zero dead/unread fields or helpers, zero "
-            "superseded overlay rules left behind, and zero helpers duplicating core runtime utilities."
-        )
-    )
-    single_owner_decomposition_check: RequiredText = Field(
-        description=(
-            "Verification that workflow Python code is partitioned along single state/decision ownership "
-            "under `agents/<role>/` and `subflows/` without multi-responsibility god-files, mechanical "
-            "single-caller helper fragmentation, 1-line forwarding shells, parallel mutable `dict`s, "
-            "reverse host callbacks, or copy-pasted parsers/cycle-runners."
-        )
-    )
-    top_down_order_and_prompt_craft_check: RequiredText = Field(
-        description=(
-            "Verification that primary classes/entry points sit on screen 1 ahead of helpers, all names "
-            "are complete and unabbreviated (zero `_foo`), multi-stage flows carry code-aligned ASCII "
-            "diagrams, and `.j2` prompts stay concise, optimization-task-agnostic, and free of buzzwords."
-        )
-    )
-    unresolved_defects: list[str] = Field(
-        default_factory=list,
-        description="Remaining architecture, dead-code, or craft defects (`[]` only after fixing every flaw in place).",
-    )
-
-
 class SupervisionTurnDecision(BaseModel):
-    """Commit this turn's supervision decision and optional Markdown review report.
+    """Commit this turn's supervision decision, post-edit subtraction check, and optional report.
 
     - `'observe'`: sleep at zero LLM cost on `SessionMonitor` (`next_check_after_seconds >= 10`).
     - `'retire_candidate'`: retire `candidate_id` (`status='retired'`) and archive/reclaim its workspace.
-    - `'promote_candidate'`: submit `candidate_id` for independent `Checker` audit to promote to `'mature'`.
-    - `'finish'`: request independent `Checker` audit to conclude the RSI session once at least one
+    - `'promote_candidate'`: submit `candidate_id` for independent blind `Checker` audit (`mature`).
+      Set `finalize_session=True` to conclude the outer RSI session in the same audit without a second `finish` call.
+    - `'finish'`: request independent blind `Checker` audit to conclude the RSI session once at least one
       authored or refined workflow directory has been promoted to `'mature'`.
     """
 
@@ -349,13 +263,17 @@ class SupervisionTurnDecision(BaseModel):
         default=None,
         description="Absolute path of the supervision Markdown review written for this turn, if any.",
     )
+    inspected_candidate_modules: list[str] = Field(
+        default_factory=list,
+        description="Complete modified candidate `.py`/`.j2` files re-read end to end for dead-code subtraction before committing.",
+    )
     next_check_after_seconds: int = Field(
         default=1800,
-        description="Maximum zero-token fallback sleep interval in seconds (`>= 60`) when `action='observe'`.",
+        description="Maximum zero-token fallback sleep interval in seconds (`>= 10`) when `action='observe'`.",
     )
     wake_after_inner_events: int = Field(
         default=4,
-        description="Number of inner stage/node settlements (`>= 1`) triggering routine wakeup (baseline, Watchdog reports, and faults wake immediately).",
+        description="Number of inner stage/node settlements (`>= 1`) triggering routine wakeup.",
     )
     active_inner_session: str | None = Field(
         default=None,
@@ -383,15 +301,15 @@ class SupervisionTurnDecision(BaseModel):
     )
     confirmed_stop_condition: str | None = Field(
         default=None,
-        description="Exact string from `constraints.stop_conditions` when `action='finish'` satisfies one.",
+        description="Exact string from `constraints.stop_conditions` when `action='finish'` or `finalize_session=True` satisfies one.",
+    )
+    finalize_session: bool = Field(
+        default=False,
+        description="When True on `action='promote_candidate'`, conclude the outer RSI session in the same `Checker` audit once approved.",
     )
     continue_immediately: bool = Field(
         default=False,
-        description=(
-            "When `True` on `action='promote_candidate'` or `action='retire_candidate'`, wake "
-            "`Supervisor` immediately after settlement (`0s` delay) to branch and deploy the next "
-            "stage from a `'mature'` parent."
-        ),
+        description="When True on `promote_candidate` or `retire_candidate`, wake `Supervisor` immediately (`0s`) to branch the next stage.",
     )
 
 
@@ -406,17 +324,7 @@ async def create_workflow_candidate(
     *,
     supervisor: SupervisorAgent,
 ) -> dict[str, object]:
-    """Allocate `#0` or a branched candidate workflow directory `workspaces/<id>-<slug>/`.
-
-    - Existing starting workflow (`ExplorationPool` empty + `source_workflow` set to any built-in
-      workflow name or an existing workflow directory path): snapshots that workflow into
-      `workspaces/0-<slug>/` as `#0` (`status='mature'`).
-    - Cold-start from scratch (`ExplorationPool` empty + `source_workflow` omitted): allocates an
-      empty `workspaces/0-<slug>/` directory (`#0`, `status='exploring'`) for direct authoring.
-    - Iterative evolution (`ExplorationPool` non-empty): copies the primary parent workflow
-      directory (`parent_exploration_ids`, default `['0']`) into `workspaces/<id>-<slug>/`
-      (`status='exploring'`) for direct editing.
-    """
+    """Allocate `#0` or a branched candidate workflow directory `workspaces/<id>-<slug>/`."""
     workflow = supervisor.workflow
     revision = workflow.task.current_task
     if revision is None:
@@ -616,15 +524,15 @@ async def create_workflow_candidate(
     }
 
 
-def validate_primary_evidence_check(
+def validate_evidence_and_dynamics_review(
     supervisor: SupervisorAgent,
-    check: PrimaryEvidenceCheck,
+    review: EvidenceAndDynamicsReview,
     *,
     has_inner_records: bool,
-) -> PrimaryEvidenceCheck:
-    """Ensure Step 1 actually read existing primary files before moving to bottleneck diagnosis."""
+) -> EvidenceAndDynamicsReview:
+    """Verify Step 1 inspected real primary files on disk and kept parity/bottleneck fields consistent."""
     cleaned_paths: list[str] = []
-    for raw_path in check.inspected_files:
+    for raw_path in review.inspected_files:
         candidate_path = raw_path.strip()
         if not candidate_path:
             continue
@@ -648,68 +556,34 @@ def validate_primary_evidence_check(
             "`record.md`, `experiment_report.md`, or `watchdog/` digests). Read raw `runtime/harnesses/` "
             "transcripts, `lineage.sqlite3`, raw `artifacts/` outputs, `shared/` scripts, or candidate checkouts directly."
         )
-    if not check.evaluation_complete_and_accurate and not check.inaccurate_node_ids:
+    if not review.evaluation_complete_and_accurate and not review.inaccurate_node_ids:
         raise ToolError(
             "Specify which inner node `#ID`s had incomplete or inaccurate results in "
             "`inaccurate_node_ids` (use `['0']` when `#0` itself is affected)."
         )
-    cleaned_issues = [issue.strip() for issue in check.discovered_issues if issue and issue.strip()]
-    return check.model_copy(
-        update={
-            "inspected_files": cleaned_paths,
-            "discovered_issues": cleaned_issues,
-        }
-    )
-
-
-def validate_research_dynamics_diagnosis(
-    supervisor: SupervisorAgent,
-    diagnosis: ResearchDynamicsDiagnosis,
-    *,
-    evidence: PrimaryEvidenceCheck,
-    stagnating_on_current_workflow: bool,
-    pre_deadline_woken: bool,
-) -> ResearchDynamicsDiagnosis:
-    """Enforce Step-2 action gate so inner stagnation or inaccurate evaluations never slip into passive sleep."""
-    _ = supervisor
-    if not evidence.evaluation_complete_and_accurate and not diagnosis.requires_workflow_change:
-        raise ToolError(
-            "Step 1 reported incomplete or inaccurate inner evaluation results; set "
-            "`requires_workflow_change=True` and specify `target_bottleneck_summary` to fix the "
-            "evaluation flow instead of sleeping."
-        )
-    if (
-        stagnating_on_current_workflow
-        and not evidence.primary_objective_making_substantive_gains
-        and not pre_deadline_woken
-        and not diagnosis.requires_workflow_change
-    ):
-        raise ToolError(
-            "The inner primary objective is stagnating across recent settled nodes on the active "
-            "workflow version (slot utilization alone is hygiene, not progress). Set "
-            "`requires_workflow_change=True` and specify `target_bottleneck_summary` to upgrade "
-            "the inner workflow's research dynamics."
-        )
-    if diagnosis.requires_workflow_change and not (
-        diagnosis.target_bottleneck_summary and diagnosis.target_bottleneck_summary.strip()
+    if review.requires_workflow_change and not (
+        review.target_bottleneck_summary and review.target_bottleneck_summary.strip()
     ):
         raise ToolError(
             "Provide a concrete `target_bottleneck_summary` whenever `requires_workflow_change=True`."
         )
-    cleaned_issues = [
-        issue.strip() for issue in diagnosis.discovered_issues if issue and issue.strip()
-    ]
-    return diagnosis.model_copy(update={"discovered_issues": cleaned_issues})
+    return review.model_copy(
+        update={
+            "inspected_files": cleaned_paths,
+            "discovered_issues": [
+                issue.strip() for issue in review.discovered_issues if issue and issue.strip()
+            ],
+        }
+    )
 
 
 def validate_deep_issue_excavation(
     supervisor: SupervisorAgent,
     excavation: DeepIssueExcavation,
     *,
-    diagnosis: ResearchDynamicsDiagnosis,
     has_inner_records: bool,
 ) -> DeepIssueExcavation:
-    """Verify the deep-sweep step read real sibling/historical files and kept fix scope complete."""
+    """Verify Step-2 canary excavation read real sibling/historical files (allowing edit revocation)."""
     cleaned_paths: list[str] = []
     for raw_path in excavation.additional_inspected_files:
         candidate_path = raw_path.strip()
@@ -731,17 +605,12 @@ def validate_deep_issue_excavation(
     if (has_inner_records or has_candidate_directories) and not cleaned_paths:
         raise ToolError(
             "`additional_inspected_files` is empty: inspect untouched collaborating role "
-            "prompts/hooks or earlier inner node records on disk to uncover missed issues before proceeding."
+            "prompts/hooks or earlier inner node records on disk before proceeding."
         )
     if cleaned_paths and not filter_non_report_primary_paths(cleaned_paths):
         raise ToolError(
             "`additional_inspected_files` lists only derived summary reports; inspect untouched "
             "workflow `.py`/`.j2` files, raw inner transcripts, `shared/` harnesses, or `artifacts/` directly."
-        )
-    if diagnosis.requires_workflow_change and not excavation.requires_workflow_change:
-        raise ToolError(
-            "Step 2 already established `requires_workflow_change=True`; `DeepIssueExcavation` "
-            "must keep `requires_workflow_change=True` and sweep all sibling fix surfaces."
         )
     cleaned_surfaces = [
         surface.strip()
@@ -750,16 +619,17 @@ def validate_deep_issue_excavation(
     ]
     if excavation.requires_workflow_change and not cleaned_surfaces:
         raise ToolError(
-            "List all collaborating files, role prompts, and symmetric paths to update together "
+            "List collaborating files, role prompts, and symmetric paths to update together "
             "in `unified_fix_surfaces` whenever `requires_workflow_change=True`."
         )
-    cleaned_missed = [
-        issue.strip() for issue in excavation.earlier_missed_issues if issue and issue.strip()
-    ]
     return excavation.model_copy(
         update={
             "additional_inspected_files": cleaned_paths,
-            "earlier_missed_issues": cleaned_missed,
+            "earlier_missed_issues": [
+                issue.strip()
+                for issue in excavation.earlier_missed_issues
+                if issue and issue.strip()
+            ],
             "unified_fix_surfaces": cleaned_surfaces,
         }
     )
@@ -769,7 +639,7 @@ def validate_workflow_design_plan(
     supervisor: SupervisorAgent,
     design_plan: WorkflowDesignPlan,
 ) -> WorkflowDesignPlan:
-    """Ensure principle-guided blank-slate design covers discovered root causes before editing code."""
+    """Ensure principle-guided blank-slate design names concrete root causes before editing code."""
     _ = supervisor
     cleaned_causes = [
         cause.strip() for cause in design_plan.root_causes_addressed if cause and cause.strip()
@@ -778,15 +648,14 @@ def validate_workflow_design_plan(
         raise ToolError(
             "Specify the structural root causes addressed by this design in `root_causes_addressed`."
         )
-    cleaned_deletions = [
-        item.strip()
-        for item in design_plan.superseded_rules_or_shims_to_delete
-        if item and item.strip()
-    ]
     return design_plan.model_copy(
         update={
             "root_causes_addressed": cleaned_causes,
-            "superseded_rules_or_shims_to_delete": cleaned_deletions,
+            "superseded_rules_or_shims_to_delete": [
+                item.strip()
+                for item in design_plan.superseded_rules_or_shims_to_delete
+                if item and item.strip()
+            ],
         }
     )
 
@@ -795,7 +664,7 @@ def validate_workflow_change_execution(
     supervisor: SupervisorAgent,
     execution: WorkflowChangeExecution,
 ) -> WorkflowChangeExecution:
-    """Verify candidate directory loads cleanly before advancing to final turn commit."""
+    """Verify candidate directory loads and passes mechanical hygiene cleanly."""
     workflow = supervisor.workflow
     candidate_id = execution.candidate_id.strip().lstrip("#")
     candidate_item = require_candidate_item(workflow, candidate_id)
@@ -805,8 +674,16 @@ def validate_workflow_change_execution(
             or not Path(candidate_item.code_workspace_path).is_dir()
         ):
             raise ToolError(f"Candidate #{candidate_id} has no workflow directory on disk.")
+        expected_deleted = (
+            supervisor.current_design_plan.superseded_rules_or_shims_to_delete
+            if supervisor.current_design_plan is not None
+            else ()
+        )
         try:
-            verify_workflow_directory(Path(candidate_item.code_workspace_path))
+            verify_workflow_directory(
+                Path(candidate_item.code_workspace_path),
+                expected_deleted_paths=expected_deleted,
+            )
         except Exception as error:
             raise ToolError(
                 f"Candidate #{candidate_id} failed `verify_workflow_directory`: {error}"
@@ -816,76 +693,29 @@ def validate_workflow_change_execution(
                 "Run at least one local Bash check verifying candidate load/template rendering "
                 "and record it in `verification_commands`."
             )
+    clean_deployed_inner = (
+        execution.deployed_inner_session.strip()
+        if execution.deployed_inner_session and execution.deployed_inner_session.strip()
+        else None
+    )
+    if execution.deployment_mode == "clean_relaunch" and clean_deployed_inner is None:
+        raise ToolError(
+            "Provide `deployed_inner_session` when `deployment_mode='clean_relaunch'` so the "
+            "newly launched detached inner session is tracked in outer budgets and stopped on exit."
+        )
+    if clean_deployed_inner is not None:
+        workflow.register_managed_inner_session(clean_deployed_inner, make_active=True)
+        workflow.record_candidate_inner_session(
+            candidate_id,
+            clean_deployed_inner,
+            register_managed=True,
+        )
+        workflow.save_checkpoint()
     supervisor.active_candidate_id = candidate_id
-    return execution.model_copy(update={"candidate_id": candidate_id})
-
-
-def validate_workflow_architecture_and_craft_audit(
-    supervisor: SupervisorAgent,
-    craft_audit: WorkflowArchitectureAndCraftAudit,
-) -> WorkflowArchitectureAndCraftAudit:
-    """Enforce full-module reading and zero deterministic hygiene violations on candidate workflows."""
-    workflow = supervisor.workflow
-    candidate_id = (
-        supervisor.current_evolution.candidate_id
-        if supervisor.current_evolution is not None
-        else supervisor.active_candidate_id
-    )
-    if not candidate_id:
-        raise ToolError(
-            "No active candidate workflow ID is bound for post-edit architecture audit."
-        )
-    candidate_item = require_candidate_item(workflow, candidate_id)
-    if (
-        not candidate_item.code_workspace_path
-        or not Path(candidate_item.code_workspace_path).is_dir()
-    ):
-        raise ToolError(f"Candidate #{candidate_id} has no workflow directory on disk.")
-    candidate_dir = Path(candidate_item.code_workspace_path).resolve()
-
-    cleaned_modules: list[str] = []
-    for raw_path in craft_audit.inspected_candidate_modules:
-        cleaned = raw_path.strip()
-        if not cleaned:
-            continue
-        resolved = Path(cleaned).expanduser()
-        if not resolved.is_absolute():
-            resolved = (candidate_dir / resolved).resolve()
-        if not resolved.exists():
-            raise ToolError(
-                f"Inspected candidate path `{cleaned}` does not exist under `{candidate_dir}`."
-            )
-        cleaned_modules.append(str(resolved))
-    if not cleaned_modules:
-        raise ToolError(
-            "Read complete modified/added candidate `.py` / `.j2` files end to end and list them "
-            "in `inspected_candidate_modules`."
-        )
-    if not filter_non_report_primary_paths(cleaned_modules):
-        raise ToolError(
-            "`inspected_candidate_modules` lists only derived summary reports (`record.md` / `report.md`); "
-            "read the actual candidate `.py`, `.j2`, or `knowledge_base/` files end to end."
-        )
-
-    cleaned_defects = [
-        defect.strip() for defect in craft_audit.unresolved_defects if defect and defect.strip()
-    ]
-    deleted_targets = (
-        supervisor.current_design_plan.superseded_rules_or_shims_to_delete
-        if supervisor.current_design_plan is not None
-        else ()
-    )
-    report = audit_fore_rsi_craft(candidate_dir, expected_deleted_paths=deleted_targets)
-    if report.hard_violations and not cleaned_defects:
-        raise ToolError(
-            f"Candidate #{candidate_id} has deterministic `craft_audit` violations "
-            f"{list(report.hard_violations)}; fix them in place inside `{candidate_dir}` before "
-            "submitting clean architecture audit."
-        )
-    return craft_audit.model_copy(
+    return execution.model_copy(
         update={
-            "inspected_candidate_modules": cleaned_modules,
-            "unresolved_defects": cleaned_defects,
+            "candidate_id": candidate_id,
+            "deployed_inner_session": clean_deployed_inner,
         }
     )
 
@@ -908,7 +738,7 @@ def commit_supervision_turn(
         raise ToolError("`wake_after_inner_events` must be an integer >= 1.")
 
     clean_candidate_id = (
-        raw_decision.candidate_id.strip()
+        raw_decision.candidate_id.strip().lstrip("#")
         if raw_decision.candidate_id and raw_decision.candidate_id.strip()
         else None
     )
@@ -918,10 +748,11 @@ def commit_supervision_turn(
             for pool_item in workflow.exploration_pool.list()
             if pool_item.exploration_id is not None
         }
-        if clean_candidate_id and clean_candidate_id in known_ids:
-            ancestor_ids = workflow.exploration_pool.ancestor_ids(clean_candidate_id)
-        else:
-            ancestor_ids = known_ids
+        ancestor_ids = (
+            workflow.exploration_pool.ancestor_ids(clean_candidate_id)
+            if clean_candidate_id and clean_candidate_id in known_ids
+            else known_ids
+        )
         try:
             ExperimentReport(
                 text="",
@@ -953,32 +784,47 @@ def commit_supervision_turn(
             (evolved_observed_id or prior_observed_id) if raw_decision.action == "observe" else None
         )
     )
-    requires_change = bool(
-        (
-            supervisor.current_diagnosis is not None
-            and supervisor.current_diagnosis.requires_workflow_change
-        )
-        or (
-            supervisor.current_excavation is not None
-            and supervisor.current_excavation.requires_workflow_change
-        )
+
+    evolved_workspace_path = (
+        require_candidate_item(workflow, evolved_observed_id).code_workspace_path
+        if evolved_observed_id is not None
+        else None
     )
-    baseline_unsettled = False
-    with suppress(ToolError):
-        baseline_unsettled = require_candidate_item(workflow, BASELINE_ID).status != "mature"
+    evolved_item_dir = Path(evolved_workspace_path) if evolved_workspace_path else None
     if (
-        requires_change
-        and raw_decision.action == "observe"
-        and (
-            clean_observed_id is None
-            or (clean_observed_id == BASELINE_ID and not baseline_unsettled)
-        )
+        evolved_observed_id is not None
+        and supervisor.current_evolution is not None
+        and raw_decision.action in ("observe", "promote_candidate")
     ):
-        raise ToolError(
-            "Diagnosis/excavation determined `requires_workflow_change=True`; deploy and bind a non-baseline "
-            "candidate (`observing_candidate_id='<id>'`) or settle a candidate via "
-            "`promote_candidate` / `retire_candidate` rather than observing `#0` unchanged."
-        )
+        existing_modified_modules = [
+            rel
+            for rel in supervisor.current_evolution.changed_files
+            if Path(rel).suffix in {".py", ".j2"}
+            and evolved_item_dir is not None
+            and (
+                Path(rel).is_file()
+                if Path(rel).is_absolute()
+                else (evolved_item_dir / rel).is_file()
+            )
+        ]
+        cleaned_inspected = [
+            entry.strip()
+            for entry in raw_decision.inspected_candidate_modules
+            if entry and entry.strip()
+        ]
+        if existing_modified_modules and not cleaned_inspected:
+            raise ToolError(
+                "Re-read the modified candidate `.py`/`.j2` files end to end for dead-code "
+                "subtraction and list them in `inspected_candidate_modules` before committing."
+            )
+        for inspected_entry in cleaned_inspected:
+            inspected_path = Path(inspected_entry).expanduser()
+            if not inspected_path.is_absolute() and evolved_item_dir is not None:
+                inspected_path = evolved_item_dir / inspected_path
+            if not inspected_path.is_file():
+                raise ToolError(
+                    f"`inspected_candidate_modules` path does not exist on disk: {inspected_entry}"
+                )
 
     if clean_observed_id is not None:
         observed_item = require_candidate_item(workflow, clean_observed_id)
@@ -986,17 +832,6 @@ def commit_supervision_turn(
             raise ToolError(
                 f"Candidate #{clean_observed_id} is `retired` and cannot be observed; branch a new "
                 "candidate via `create_workflow_candidate`."
-            )
-        if (
-            requires_change
-            and raw_decision.action == "observe"
-            and observed_item.status == "mature"
-            and clean_observed_id != BASELINE_ID
-            and evolved_observed_id != clean_observed_id
-        ):
-            raise ToolError(
-                f"Candidate #{clean_observed_id} is already finalized (`mature`) while diagnosis/excavation determined "
-                "`requires_workflow_change=True`; branch and deploy a new unsettled candidate."
             )
         if (
             observed_item.status in ("exploring", "experimenting")
@@ -1030,6 +865,9 @@ def commit_supervision_turn(
                 f"`constraints.stop_conditions`: {list(declared_conditions)}."
             )
 
+    if raw_decision.finalize_session and raw_decision.action != "promote_candidate":
+        raise ToolError("`finalize_session=True` is only valid with `action='promote_candidate'`.")
+
     if raw_decision.action in ("retire_candidate", "promote_candidate"):
         if not clean_candidate_id:
             raise ToolError(f"`{raw_decision.action}` requires `candidate_id`.")
@@ -1047,15 +885,6 @@ def commit_supervision_turn(
             raise ToolError(f"`{raw_decision.action}` requires a non-empty `analysis_summary`.")
         if raw_decision.action == "promote_candidate":
             if (
-                supervisor.current_craft_audit is not None
-                and supervisor.current_craft_audit.unresolved_defects
-            ):
-                raise ToolError(
-                    "Cannot promote candidate to `mature` while post-edit architecture/craft "
-                    f"`unresolved_defects` remain ({supervisor.current_craft_audit.unresolved_defects}); "
-                    "fix them in place first."
-                )
-            if (
                 not candidate_item.code_workspace_path
                 or not Path(candidate_item.code_workspace_path).is_dir()
             ):
@@ -1071,8 +900,8 @@ def commit_supervision_turn(
 
     elif raw_decision.action == "finish":
         if (
-            supervisor.current_evidence is not None
-            and not supervisor.current_evidence.evaluation_complete_and_accurate
+            supervisor.current_review is not None
+            and not supervisor.current_review.evaluation_complete_and_accurate
         ):
             raise ToolError(
                 "Step 1 reported `evaluation_complete_and_accurate=False`; repair and re-verify "
@@ -1089,6 +918,29 @@ def commit_supervision_turn(
             raise ToolError(
                 "Promote at least one authored or refined workflow directory to `mature` via "
                 "`action='promote_candidate'` (audited by `Checker`) before calling `finish`."
+            )
+
+    resolved_observed_id = clean_observed_id
+    observed_item_target = (
+        require_candidate_item(workflow, clean_observed_id)
+        if clean_observed_id is not None
+        else None
+    )
+    if prior_observed_id and prior_observed_id != clean_observed_id:
+        previous_observed_item: ExplorationItem | None = None
+        with suppress(ToolError):
+            previous_observed_item = require_candidate_item(workflow, prior_observed_id)
+        if (
+            previous_observed_item is not None
+            and previous_observed_item.status == "experimenting"
+            and raw_decision.action == "observe"
+            and observed_item_target is not None
+            and observed_item_target.status not in ("mature", "retired")
+        ):
+            raise ToolError(
+                f"Candidate #{prior_observed_id} is still actively deployed (`experimenting`); "
+                f"settle it via `promote_candidate` or `retire_candidate` before switching "
+                f"`observe` to #{clean_observed_id} (never leave silent zombie drafts)."
             )
 
     published_report_path: str | None = None
@@ -1114,14 +966,9 @@ def commit_supervision_turn(
         except (OSError, ValueError) as error:
             raise ToolError(str(error)) from error
 
-    resolved_observed_id = clean_observed_id
-    if prior_observed_id and prior_observed_id != clean_observed_id:
-        with suppress(ToolError):
-            previous_observed_item = require_candidate_item(workflow, prior_observed_id)
-            if previous_observed_item.status == "experimenting":
-                workflow.exploration_pool.update(prior_observed_id, status="exploring")
     if clean_observed_id is not None:
-        observed_item = require_candidate_item(workflow, clean_observed_id)
+        assert observed_item_target is not None
+        observed_item = observed_item_target
         supervisor_config = supervisor.agent_runtime.agent_config
         if clean_inner_session:
             workflow.record_candidate_inner_session(
@@ -1183,8 +1030,12 @@ def commit_supervision_turn(
     )
 
 
-def verify_workflow_directory(workflow_directory: Path) -> type[BaseWorkflow]:
-    """Verify `<workflow_directory>/workflow.py` imports cleanly and satisfies core `BaseWorkflow` contracts."""
+def verify_workflow_directory(
+    workflow_directory: Path,
+    *,
+    expected_deleted_paths: Sequence[str | Path] = (),
+) -> type[BaseWorkflow]:
+    """Verify `<workflow_directory>/workflow.py` imports cleanly and passes mechanical hygiene."""
     resolved = workflow_directory.expanduser().resolve()
     if not resolved.is_dir():
         raise ValueError(f"Workflow directory does not exist: {resolved}")
@@ -1201,16 +1052,53 @@ def verify_workflow_directory(workflow_directory: Path) -> type[BaseWorkflow]:
             raise TypeError(
                 f"{workflow_class.__name__}.agent_roles[{role_key!r}] must subclass `BaseAgent`."
             )
-    knowledge_directory = resolved / KNOWLEDGE_BASE_DIR_NAME
-    if knowledge_directory.is_dir():
-        validate_knowledge_tree(knowledge_directory, source="builtin")
-    craft_report = audit_fore_rsi_craft(resolved)
-    if craft_report.hard_violations:
+    hygiene_report = check_workflow_hygiene(
+        resolved,
+        expected_deleted_paths=expected_deleted_paths,
+        knowledge_source="builtin",
+    )
+    if hygiene_report.violations:
         raise ValueError(
-            f"Candidate workflow `{resolved}` violated craft invariants: "
-            + "; ".join(craft_report.hard_violations)
+            f"Candidate workflow `{resolved}` failed hygiene checks: "
+            + "; ".join(hygiene_report.violations)
         )
     return workflow_class
+
+
+def measure_workflow_prompt_volume(
+    workflow_directory: Path,
+    *,
+    baseline_directory: Path | None = None,
+    max_line_chars: int = 900,
+) -> dict[str, object]:
+    """Measure total `.j2` template bytes and flag >900-char single-line walls vs baseline."""
+    prompts_dir = workflow_directory / "prompts"
+    template_files = sorted(prompts_dir.rglob("*.j2")) if prompts_dir.is_dir() else []
+    total_bytes = 0
+    long_lines: list[str] = []
+    for template_path in template_files:
+        text = template_path.read_text(encoding="utf-8", errors="replace")
+        total_bytes += len(text.encode("utf-8"))
+        for lineno, raw_line in enumerate(text.splitlines(), start=1):
+            if len(raw_line) > max_line_chars:
+                rel = template_path.relative_to(workflow_directory).as_posix()
+                long_lines.append(f"{rel}:{lineno} ({len(raw_line)} chars)")
+                break
+    baseline_bytes: int | None = None
+    delta_bytes: int | None = None
+    if baseline_directory is not None and (baseline_directory / "prompts").is_dir():
+        baseline_bytes = sum(
+            len(path.read_text(encoding="utf-8", errors="replace").encode("utf-8"))
+            for path in (baseline_directory / "prompts").rglob("*.j2")
+        )
+        delta_bytes = total_bytes - baseline_bytes
+    return {
+        "template_count": len(template_files),
+        "total_bytes": total_bytes,
+        "baseline_bytes": baseline_bytes,
+        "delta_bytes": delta_bytes,
+        "long_lines": long_lines,
+    }
 
 
 def require_candidate_item(workflow: RsiDefaultWorkflow, candidate_id: str) -> ExplorationItem:
@@ -1269,7 +1157,7 @@ def scaffold_overlay_workflow_directory(
             ):
                 discovered_role_subdirs.append(child.name)
     if builtin_name in ("task-default", "task-inference"):
-        for sidecar_subdir in ("checker", "verifier", "auditor"):
+        for sidecar_subdir in ("checker", "auditor"):
             if sidecar_subdir not in discovered_role_subdirs:
                 discovered_role_subdirs.append(sidecar_subdir)
     for role_subdir in discovered_role_subdirs:

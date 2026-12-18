@@ -3,7 +3,11 @@
 
 """Independent blind `Checker` role package for `SidecarCheckerWorkflow`."""
 
-from .agent import CheckerAgent
+from .agent import (
+    CheckerAgent,
+    describe_workspace_verification,
+    resolve_parent_workspaces,
+)
 from .tools import (
     PublicationCandidateSpec,
     PublicationCheck,
@@ -22,5 +26,7 @@ __all__ = [
     "ReferenceCheckDecision",
     "TaskStopConfirmation",
     "commit_publication_check",
+    "describe_workspace_verification",
+    "resolve_parent_workspaces",
     "validate_publication_check",
 ]

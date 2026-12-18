@@ -7,9 +7,8 @@ Supervision Deep-Sweep Step (Excavate Earlier Missed Issues & Deeper Root Causes
 - Triggered because at least one problem, evaluation flaw, anomaly, stagnation signal, or operator/`Checker` correction was discovered:
 {% if inner_context is defined and inner_context and inner_context.session_directory is defined %}  - Inner session root: `{{ inner_context.session_directory }}`
 {% endif %}{% if baseline_path is defined and baseline_path %}  - Baseline `#0` workflow directory: `{{ baseline_path }}`
-{% endif %}{% if evidence is defined and evidence and evidence.discovered_issues is defined and evidence.discovered_issues %}  - Step-1 discovered issues: `{{ evidence.discovered_issues | tojson }}`
-{% endif %}{% if diagnosis is defined and diagnosis and diagnosis.discovered_issues is defined and diagnosis.discovered_issues %}  - Step-2 discovered issues: `{{ diagnosis.discovered_issues | tojson }}`
-{% endif %}  - Detected signals & anomalies: `{{ rsi_stage | tojson }}`
+{% endif %}{% if review is defined and review and review.discovered_issues is defined and review.discovered_issues %}  - Step-1 discovered issues: `{{ review.discovered_issues | tojson }}`
+{% endif %}  - Advisory signals & anomalies: `{{ rsi_stage | tojson }}`
 {% if feedback is defined and feedback %}  - Operator or `Checker` correction: {{ feedback }}
 {% endif %}
 
@@ -19,4 +18,4 @@ Core rule: finding ANY single problem indicates earlier passes likely missed a w
    - Every collaborating role's prompts and Python hooks declared in the target workflow's `agent_roles` and `subflows/` (plus any attached companion sidecars), not only the single role where the symptom surfaced;
    - Earlier settled, retired, or failed inner nodes (`record.md`, `experiment_report.md`, `artifacts/`, `shared/` scripts, and `knowledge_base/`) from minute 0 to check whether inaccurate baselines, over-broad negative conclusions, single-task prompt biases, or half-finished edits slipped past earlier turns;
    - Every symmetric lifecycle, historical pitfall, and task-generality boundary (`git log -S/-L` on touched workflow files, child workflow template-block inheritance, `runtime/workflow_archive/`, earlier `retired` outer candidates, `run`/`attach`/`resume`/`standby`/`--reference`/`.workflow-switch`, human readability of AI-generated node titles/`record.md`/`report.md`, and optimization-task-agnostic behavior across inference, design, Kaggle, and algorithmic tasks).
-3. Re-anchor on zero-human-babysitting co-founder ownership: record every uncovered sibling or earlier-turn defect in `earlier_missed_issues`, identify the deeper structural workflow/incentive/code root cause in `deeper_root_cause`, list all files and symmetric role surfaces to resolve together in `unified_fix_surfaces`, escalate `requires_workflow_change=true` whenever any upstream workflow flaw exists, and submit `{{ step_tool }}`.
+3. Record every uncovered sibling or earlier-turn defect in `earlier_missed_issues`, identify the deeper structural workflow/code root cause in `deeper_root_cause`, list all files and symmetric role surfaces to resolve together in `unified_fix_surfaces`, set `requires_workflow_change` honestly (escalate to `true` when an upstream workflow flaw exists, or set back to `false` if deep reads show the issue is current-session-only or already resolved), and submit `{{ step_tool }}`.

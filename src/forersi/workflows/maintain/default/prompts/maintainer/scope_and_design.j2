@@ -1,0 +1,30 @@
+{#
+SPDX-License-Identifier: Apache-2.0
+SPDX-FileCopyrightText: Copyright contributors to the ForeRSI project
+#}
+
+Stage 1: Archaeology, scope classification, and blank-slate design (Revision {{ revision }}).
+- Task file: `{{ task_file }}`
+{% if operator_intent_exists is defined and operator_intent_exists %}- Operator intent ledger: `{{ operator_intent_path }}`
+{% endif %}{% if coordinator_transcript_paths is defined and coordinator_transcript_paths %}- Coordinator transcript(s): {% for p in coordinator_transcript_paths %}`{{ p }}`{% if not loop.last %}, {% endif %}{% endfor %}
+{% endif %}- Repository root: `{{ repository_root }}` | `allow_remote_pr_actions`: `{{ allow_remote_pr_actions | default(false) }}`
+- Wake reasons: `{{ (wake_reasons | default([])) | join(", ") }}`
+{% if feedback is defined and feedback %}- Feedback / rework context:
+{{ feedback }}
+{% endif %}{% if graduation_paths is defined and graduation_paths %}- Upstream graduation handoffs from `--reference` sessions (read directly):
+{% for gp in graduation_paths %}  - `{{ gp }}`
+{% endfor %}{% endif %}{% if principle_paths is defined and principle_paths %}- Topic standards (read relevant files by path):
+{% for p in principle_paths %}  - `{{ p }}`
+{% endfor %}{% endif %}{% if pool_items is defined and pool_items %}- Existing pool nodes:
+{% for item in pool_items %}  - `#{{ item.exploration_id }}` ({{ item.status }}): {{ item.name }}{% if item.code_workspace_path %} -> `{{ item.code_workspace_path }}`{% endif %}
+{% endfor %}{% endif %}
+
+Actions:
+- Inspect primary files directly (`git log -S/-L`, complete target modules, callers/readers, and any `--reference` raw transcripts or `upstream_graduation.md`).
+- If feedback or inspection uncovers any defect, run repo-wide `rg` to sweep sibling occurrences and initial drafts as a canary before designing.
+- Classify scope accurately (`small_local` for <=2 isolated files outside runtime/workflows/prompts/terminal/packaging; otherwise `major_structural`).
+- Compare Route A (upstream dissolution), Route B (causal autonomy), and Route C (deterministic boundary), list superseded paths to delete, and list concrete local verification commands.
+
+{% include "principles/core_principles.j2" %}
+
+Submit via `{{ step_tool }}`.

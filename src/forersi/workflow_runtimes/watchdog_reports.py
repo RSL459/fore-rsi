@@ -37,6 +37,7 @@ class WatchdogReports:
         """
         self.directory = session_directory.resolve() / WATCHDOG_DIR_NAME
         self.index = self.directory / "published.json"
+        self.interventions_index = self.directory / "interventions.json"
 
     def start_review(self, member_name: str, number: int) -> Path:
         """Allocate and return `<session>/watchdog/<member_name>-review-<number>.md` for one review turn.
@@ -56,10 +57,17 @@ class WatchdogReports:
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         return report_path
 
-    def publish(self, report_path: Path, review_target: Path | None = None) -> Path:
+    def publish(
+        self,
+        report_path: Path,
+        review_target: Path | None = None,
+        *,
+        is_intervention: bool = False,
+    ) -> Path:
         """Validate a non-empty Markdown report inside `self.directory` and record it in `published.json`.
 
-        Called by the `submit_watchdog_report` MCP tool and returns the resolved report path.
+        When `is_intervention=True`, also appends the report name to `interventions.json` so
+        Layer-2 `SessionMonitor` can distinguish verified interventions from routine `observe` pulses.
         """
         # Stage 1: Verify `report_path` is an absolute, non-empty `.md` file matching `review_target`.
         if not report_path.is_absolute():
@@ -77,13 +85,21 @@ class WatchdogReports:
         if not path.read_text(encoding="utf-8").strip():
             raise ValueError("Write the review findings before submitting an empty report.")
 
-        # Stage 2: Append the relative POSIX path once to `published.json`.
+        # Stage 2: Append the relative POSIX path once to `published.json` (and `interventions.json`).
         names = self.published_names()
         name = path.relative_to(self.directory).as_posix()
         if name in names:
             raise ValueError("This report has already been published.")
         names.append(name)
         write_private_text(self.index, json.dumps(names, ensure_ascii=False, indent=2) + "\n")
+        if is_intervention:
+            interventions = self.intervention_names()
+            if name not in interventions:
+                interventions.append(name)
+                write_private_text(
+                    self.interventions_index,
+                    json.dumps(interventions, ensure_ascii=False, indent=2) + "\n",
+                )
         return path
 
     def list(self) -> builtins.list[Path]:
@@ -103,12 +119,20 @@ class WatchdogReports:
 
     def published_names(self) -> builtins.list[str]:
         """Read relative report paths from `published.json`, returning `[]` before the first report."""
-        if self.index.resolve().parent != self.directory:
-            raise ValueError("The report index must belong to this session's watchdog directory.")
+        return self.read_name_index(self.index, label="Watchdog report index")
+
+    def intervention_names(self) -> builtins.list[str]:
+        """Read relative verified-intervention report paths from `interventions.json`."""
+        return self.read_name_index(self.interventions_index, label="Watchdog intervention index")
+
+    def read_name_index(self, index_path: Path, *, label: str) -> builtins.list[str]:
+        """Read a JSON list of relative report filenames located directly inside `self.directory`."""
+        if index_path.resolve().parent != self.directory:
+            raise ValueError(f"The {label} must belong to this session's watchdog directory.")
         try:
-            loaded = json.loads(self.index.read_text(encoding="utf-8"))
+            loaded = json.loads(index_path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             return []
         if not isinstance(loaded, list) or not all(isinstance(item, str) for item in loaded):
-            raise ValueError(f"Watchdog report index must be a list of strings: {self.index}")
+            raise ValueError(f"{label} must be a list of strings: {index_path}")
         return loaded

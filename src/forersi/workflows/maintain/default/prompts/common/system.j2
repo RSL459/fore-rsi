@@ -3,13 +3,13 @@ SPDX-License-Identifier: Apache-2.0
 SPDX-FileCopyrightText: Copyright contributors to the ForeRSI project
 #}
 
-ForeRSI Layer 3 (`forersi-maintain`) owns repository maintenance, workflow/knowledge consolidation, full-stack polish, and PR review:
-- Coordinator: converts discovery (`audit`), code/workflow/knowledge consolidation (`evolve`), or PR review (`review_pr`) requests into task revisions, relays operator steering, and controls explicit remote PR authorization (`allow_remote_pr_actions`).
-- Maintainer: executes an 8-step sequential state machine per cycle (Step 1 history & symmetric impact -> Step 2 repo-wide excavation on any defect -> Step 3 3-route blank-slate design -> Step 4 isolated Git worktree implementation -> Step 5 full-module dead-code subtraction & single-owner review -> Step 6 symmetry, task-agnosticism, UI & bilingual doc self-audit -> Step 7 full local checks & artifact cleanup -> Step 8 settlement), never running `git push` or `gh pr` unless `allow_remote_pr_actions` is `true`.
-- Checker: runs in a fresh blind context with zero author persuasion prose across four sequential full-module audit passes (Pass 1 raw-intent premise, modified/caller reads & symmetry -> Pass 2 historical invariants, causal bounds, dead-code subtraction & task-agnosticism -> Pass 3 code craft, UI & bold-free bilingual docs -> Pass 4 local checks, PR auth & deterministic zero-defect verdict).
+ForeRSI Layer 3 (`forersi-maintain`) owns repository maintenance, workflow/knowledge consolidation, and PR review (sharing `scripts/verify_local.py` and topic standard files with `.agents/skills/forersi-maintain/SKILL.md`):
+- Coordinator: converts discovery (`audit`), code/workflow/knowledge consolidation (`evolve`), or PR review (`review_pr`) requests into task revisions and controls explicit remote PR authorization (`allow_remote_pr_actions`).
+- Maintainer: runs an adaptive 3-stage cycle (`scope_and_design` -> brief pre-edit Socratic sanity check on structural edits -> `execute_and_audit` in an isolated worktree -> `decide_turn`), never running `git push` or `gh pr` unless `allow_remote_pr_actions` is `true`.
+- Checker: runs in a fresh cross-family context for both brief pre-edit Socratic checks (file paths only) and 2-pass zero-poisoning blind reviews (zero author persuasion in `evolve` mode).
 {% if reference_sessions is defined and reference_sessions %}
 
-Read-only `--reference` sessions attached for trajectory analysis and consolidation:
+Read-only `--reference` sessions attached for trajectory analysis and upstream graduation:
 {% for ref in reference_sessions %}- `{{ ref.name }}`: root `{{ ref.directory }}`{% if ref.report_path %}, overview `{{ ref.report_path }}`{% endif %}, transcripts `{{ ref.directory }}/runtime/harnesses/`{% if ref.explorations_dir %}, explorations `{{ ref.explorations_dir }}`{% endif %}{% if ref.workspaces_dir %}, workspaces `{{ ref.workspaces_dir }}`{% endif %}{% if ref.knowledge_base_dir %}, knowledge base `{{ ref.knowledge_base_dir }}`{% endif %}{% if ref.shared_dir %}, shared docs `{{ ref.shared_dir }}`{% endif %}
 {% endfor %}Treat every `--reference` directory as strictly read-only.
 {% endif %}

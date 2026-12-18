@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from pydantic import model_validator
+
 from forersi.workflow_runtimes.lead_checker_workflow import (
     CHECKERS_WORKGROUP_NAME,
     CHECKPOINT_FILENAME,
@@ -19,22 +21,28 @@ from forersi.workflow_runtimes.lead_checker_workflow import (
 __all__ = [
     "CHECKERS_WORKGROUP_NAME",
     "CHECKPOINT_FILENAME",
-    "VERIFIERS_WORKGROUP_NAME",
     "SidecarCheckerCheckpoint",
     "checker_checkpoint_path",
     "load_checker_checkpoint",
     "save_checker_checkpoint",
 ]
 
-VERIFIERS_WORKGROUP_NAME = "verifiers"
-
 
 class SidecarCheckerCheckpoint(LeadCheckerCheckpoint):
     """Durable runtime checkpoint persisted at `<session>/runtime/workflow/checkpoint.json`."""
 
-    verifier_name: str | None = None
     verification_count: int = 0
     target_session: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def drop_legacy_verifier_field(cls, data: object) -> object:
+        """Ignore retired `verifier_name` when resuming pre-unification sidecar checkpoints."""
+        if isinstance(data, dict) and "verifier_name" in data:
+            cleaned = dict(data)
+            cleaned.pop("verifier_name", None)
+            return cleaned
+        return data
 
 
 def checker_checkpoint_path(session_directory: Path) -> Path:
