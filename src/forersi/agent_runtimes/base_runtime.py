@@ -9,10 +9,11 @@ import subprocess
 import sys
 import time
 from abc import ABC, abstractmethod
+from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AsyncExitStack, suppress
 from pathlib import Path
-from typing import ClassVar, Literal
+from typing import ClassVar, Literal, TypedDict
 from urllib.parse import quote
 
 from loguru import logger
@@ -45,9 +46,22 @@ AGENT_STATE_METADATA_KEY = "forersi_state"
 __all__ = [
     "AGENT_STATE_METADATA_KEY",
     "AgentRuntime",
+    "InboxMessage",
     "MessageDeliveryMode",
+    "PromptStartTimeout",
     "member_pane_key",
 ]
+
+
+class InboxMessage(TypedDict):
+    """Workflow notice with its original sender, including during native delivery."""
+
+    sender: str
+    message: str
+
+
+class PromptStartTimeout(RuntimeError):
+    """The caller stopped waiting for a start that the runtime can still acknowledge."""
 
 
 class AgentRuntime(ABC):
@@ -112,6 +126,10 @@ class AgentRuntime(ABC):
         self.pane_state_lock = asyncio.Lock()
         self.lifecycle = asyncio.Lock()
         self.failed_pane_id: str | None = None
+        self.failure: str | None = None
+        self.queue: deque[str] = deque()
+        self.steers: deque[InboxMessage] = deque()
+        self.pending_delivery: MessageDeliveryMode | None = None
         self.last_prompt_accepted = True
         self.closed = False
         self.dormant = False
@@ -468,6 +486,8 @@ class AgentRuntime(ABC):
         elif not self.dormant:
             await self.suspend_to_dormant_pane()
 
+        self.pending_delivery = None
+
     async def reset_conversation(self) -> bool:
         """Archive the active native conversation so the next turn starts from clean zero context."""
         return False
@@ -486,6 +506,8 @@ class AgentRuntime(ABC):
         self,
         message: str,
         mode: MessageDeliveryMode = "queue",
+        *,
+        sender: str = "workflow",
     ) -> None:
         """Deliver `message` to the native conversation via `"queue"` or `"steer"` mode.
 
@@ -494,9 +516,67 @@ class AgentRuntime(ABC):
         in the interactive prompt editor.
         """
 
+    def enqueue_prompt(self, message: str, mode: MessageDeliveryMode, sender: str) -> None:
+        """Keep the sender with a buffered steer until the native runtime takes it."""
+        if mode == "steer":
+            self.steers.append({"sender": sender, "message": message})
+        else:
+            self.queue.append(message)
+
+    @property
+    def has_pending_prompt(self) -> bool:
+        """Keep notices with their dispatch until the runtime accepts or releases it."""
+        return bool(self.queue) or self.pending_delivery is not None
+
+    @property
+    def has_unsettled_steers(self) -> bool:
+        """Include instructions in transit until the native handoff succeeds."""
+        return bool(self.steers)
+
+    @property
+    def has_ready_steers(self) -> bool:
+        """Dispatch only unclaimed instructions for an unfinished, healthy step."""
+        return (
+            self.has_unsettled_steers
+            and self.pending_delivery != "steer"
+            and not self.step_completed
+            and self.failure is None
+        )
+
+    def begin_prompt(self, mode: MessageDeliveryMode) -> str:
+        """Claim one prompt for native delivery.
+
+        The workflow owns retries of ordinary prompts. Keep a steer at the front
+        of its buffer until the runtime acknowledges delivery.
+        """
+        self.pending_delivery = mode
+        return self.queue.popleft() if mode == "queue" else self.steers[0]["message"]
+
+    def accept_prompt(self) -> None:
+        """Commit the current handoff without changing ownership of later messages.
+
+        Only a queued prompt carries inbox notices. A steer acknowledges just
+        the instruction at the front of the buffer.
+        """
+        if self.pending_delivery == "steer":
+            self.steers.popleft()
+        elif self.pending_delivery == "queue":
+            self.last_prompt_accepted = True
+        self.pending_delivery = None
+
+    def clear_steers(self) -> None:
+        """Release all buffered instructions, including any in transit when a session ends."""
+        if self.pending_delivery == "steer":
+            self.pending_delivery = None
+        self.steers.clear()
+
     def drain_unconsumed_steers(self) -> list[str]:
-        """Return and clear any mid-turn steers left over after the workflow step already settled."""
-        return []
+        """Transfer remaining instructions in order once the first handoff is resolved."""
+        if self.pending_delivery == "steer":
+            return []
+        pending = [notice["message"] for notice in self.steers]
+        self.clear_steers()
+        return pending
 
     @abstractmethod
     async def wait_for_settle(self) -> None:
@@ -690,22 +770,24 @@ class AgentRuntime(ABC):
             return False
 
     async def reconnect(self, *, initial_state: str) -> bool:
-        """Restart a disconnected member runtime in place when a saved conversation exists.
+        """Restart a disconnected member runtime in place from a saved conversation or an unaccepted first prompt.
 
         Called by `BaseAgent` during transient network/process recovery. Teardown and reopen run
         under one `self.lifecycle` acquisition, so a concurrent `close()` either waits for the
         restart and then tears it down, or wins first and makes this call raise. Reopens the
         persisted conversation inside `self.workspace_id` without stealing focus. Returns `True`
-        if reconnected, or `False` when the member has nothing saved to reopen.
+        if reconnected, or `False` when there is no safe way to restart.
 
         Restart flow:
-            lifecycle --> closed? raise --> no workspace or saved conversation? return False
+            lifecycle --> closed? raise --> no workspace or retryable prompt/session? return False
                       --> [message_lock] release_runtime(fast=True) --> open_runtime(...) --> True
         """
         async with self.lifecycle:
             if self.closed:
                 raise RuntimeError("This runtime was closed and cannot reconnect.")
-            if self.workspace_id is None or not self.has_saved_conversation():
+            if self.workspace_id is None or (
+                self.last_prompt_accepted and not self.has_saved_conversation()
+            ):
                 return False
             was_dormant = self.dormant
             async with self.message_lock:

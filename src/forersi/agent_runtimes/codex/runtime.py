@@ -399,6 +399,8 @@ class CodexAgentRuntime(AgentRuntime):
         self,
         message: str,
         mode: MessageDeliveryMode = "queue",
+        *,
+        sender: str = "workflow",
     ) -> None:
         """Register and submit a `"queue"` or `"steer"` message over `self.app_server`."""
         if mode not in {"queue", "steer"}:
@@ -453,6 +455,11 @@ class CodexAgentRuntime(AgentRuntime):
                 await self.suspend_to_dormant_pane()
             elif timed_out:
                 await self.close_app_server()
+
+    @property
+    def has_pending_prompt(self) -> bool:
+        """Keep notices attached while a registered input has no native turn ID."""
+        return self.app_server is not None and None in self.app_server.pending_inputs.values()
 
     def mark_prompt_accepted(self) -> None:
         """Record that `CodexAppServer` committed the queued user message into its native thread."""

@@ -44,21 +44,16 @@ async def run_agy_headless_turn_loop(runtime: AntigravityAgentRuntime) -> None:
     `~/.gemini/antigravity*/conversations/` is released before the next turn or live TUI attach.
 
     Headless turn loop:
-        pop `steers` or `queue` --> `build_agy_headless_command` (`--conversation=<id>` if bound)
+        select `queue` or `steers` --> `build_agy_headless_command` (`--conversation=<id>` if bound)
             --> `spawn_headless_tree` (0 PTYs, loads `.agents/mcp_config.json` & `hooks.json`)
             --> stream NDJSON (`init`, `step_update`, `result`) & persist `<member>.id`
             --> `wait_for_leader_exit` + `terminate_ephemeral_tree`
             --> settle `workflow_turn_active` once queues drain (or latch `runtime.failure`)
     """
-    executable = runtime.headless_executable or await runtime.ensure_installed()
-    runtime.headless_executable = executable
     try:
         while not runtime.closed:
             async with runtime.changed:
-                if runtime.step_completed and runtime.steers and not runtime.queue:
-                    runtime.deferred_steers.extend(runtime.steers)
-                    runtime.steers.clear()
-                if runtime.failure is not None or (not runtime.steers and not runtime.queue):
+                if runtime.failure is not None or (not runtime.has_ready_steers and not runtime.queue):
                     runtime.awaiting_turn_start = False
                     runtime.awaiting_start_deadline = None
                     runtime.active_turn = False
@@ -66,10 +61,9 @@ async def run_agy_headless_turn_loop(runtime: AntigravityAgentRuntime) -> None:
                     runtime.completed_step_cancelled = False
                     runtime.changed.notify_all()
                     return
-                prompt = runtime.steers.popleft() if runtime.steers else runtime.queue.popleft()
+                prompt = runtime.begin_prompt("queue" if runtime.queue else "steer")
                 runtime.active_turn = True
                 runtime.workflow_turn_active = True
-                runtime.last_prompt_accepted = True
                 runtime.awaiting_turn_start = False
                 runtime.awaiting_start_deadline = None
                 runtime.completed_step_cancelled = False
@@ -79,6 +73,8 @@ async def run_agy_headless_turn_loop(runtime: AntigravityAgentRuntime) -> None:
                 runtime.headless_in_flight_steps.clear()
                 runtime.changed.notify_all()
 
+            executable = runtime.headless_executable or await runtime.ensure_installed()
+            runtime.headless_executable = executable
             command, env = build_agy_headless_command(runtime, executable, prompt)
             await ensure_agy_headless_auth(
                 executable,
@@ -101,13 +97,8 @@ async def run_agy_headless_turn_loop(runtime: AntigravityAgentRuntime) -> None:
             result_error: str | None = None
             try:
                 result_error = await consume_agy_headless_stdout(runtime, process.stdout)
-            except asyncio.CancelledError:
+            except BaseException:
                 await terminate_ephemeral_tree(process, job)
-                stderr_task.cancel()
-                with suppress(BaseException):
-                    await stderr_task
-                with suppress(BaseException):
-                    await process.wait()
                 raise
             finally:
                 # Reap the process group completely so `<conversation_id>.db` unlocks immediately.
@@ -142,13 +133,12 @@ async def run_agy_headless_turn_loop(runtime: AntigravityAgentRuntime) -> None:
                             if err_tail
                             else f"Antigravity headless turn exited with status {rc}"
                         )
+                    elif runtime.pending_delivery is not None:
+                        runtime.failure = "Antigravity exited before starting the turn."
                     if is_agy_session_auth_error(runtime.failure):
                         invalidate_agy_headless_auth(executable)
                         runtime.notify_auth_required(True)
-                if runtime.step_completed and runtime.steers and not runtime.queue:
-                    runtime.deferred_steers.extend(runtime.steers)
-                    runtime.steers.clear()
-                if runtime.failure is not None or (not runtime.steers and not runtime.queue):
+                if runtime.failure is not None or (not runtime.has_ready_steers and not runtime.queue):
                     runtime.workflow_turn_active = False
                 runtime.changed.notify_all()
             if runtime.on_model_selection_changed is not None:
@@ -169,6 +159,10 @@ async def run_agy_headless_turn_loop(runtime: AntigravityAgentRuntime) -> None:
             runtime.changed.notify_all()
         if runtime.on_model_selection_changed is not None:
             runtime.on_model_selection_changed()
+    finally:
+        async with runtime.changed:
+            runtime.pending_delivery = None
+            runtime.changed.notify_all()
 
 
 async def stop_agy_headless_turn(runtime: AntigravityAgentRuntime) -> None:
@@ -190,9 +184,6 @@ async def stop_agy_headless_turn(runtime: AntigravityAgentRuntime) -> None:
         runtime.headless_stop_error = None
         runtime.pending_step_spawns = 0
         if runtime.headless_active:
-            if runtime.steers:
-                runtime.deferred_steers.extend(runtime.steers)
-                runtime.steers.clear()
             runtime.queue.clear()
             runtime.awaiting_turn_start = False
             runtime.awaiting_start_deadline = None
@@ -273,7 +264,7 @@ async def consume_agy_headless_stdout(
             continue
         if not chunk:
             if buffer:
-                err = apply_agy_headless_stream_line(
+                err = await apply_agy_headless_stream_line(
                     runtime, buffer.decode("utf-8", errors="replace")
                 )
                 if err:
@@ -284,12 +275,12 @@ async def consume_agy_headless_stdout(
         while (nl := buffer.find(b"\n")) != -1:
             raw_line = bytes(buffer[:nl]).decode("utf-8", errors="replace")
             del buffer[: nl + 1]
-            err = apply_agy_headless_stream_line(runtime, raw_line)
+            err = await apply_agy_headless_stream_line(runtime, raw_line)
             if err:
                 result_error = err
 
 
-def apply_agy_headless_stream_line(
+async def apply_agy_headless_stream_line(
     runtime: AntigravityAgentRuntime,
     raw_line: str,
 ) -> str | None:
@@ -307,6 +298,9 @@ def apply_agy_headless_stream_line(
     bind_stream_conversation_id(runtime, event.get("conversation_id"))
     kind = event.get("event")
     if kind == "init":
+        async with runtime.changed:
+            runtime.accept_prompt()
+            runtime.changed.notify_all()
         init_obj = event.get("init")
         if isinstance(init_obj, dict) and isinstance(model := init_obj.get("model"), str) and model:
             runtime.record_model_selection(model, runtime.agent_config.effort)

@@ -343,11 +343,11 @@ class Workgroups(Mapping[str, Workgroup]):
                 if items:
                     snapshots[f"{group.workgroup_name}/{agent_name}"] = items
             for agent_name, agent in group.agents.items():
-                if not agent.inbox:
+                if not (pending := agent.pending_inbox()):
                     continue
                 items = [
                     InboxNoticeCheckpoint(sender=str(e["sender"]), message=str(e["message"]))
-                    for e in agent.inbox
+                    for e in pending
                     if e.get("message")
                 ]
                 if items:
@@ -375,4 +375,4 @@ class Workgroups(Mapping[str, Workgroup]):
         for group in self.values():
             group.saved_inboxes.clear()
             for agent in group.agents.values():
-                agent.inbox.clear()
+                agent.clear_pending_inbox()

@@ -416,6 +416,8 @@ class PiAgentRuntime(AgentRuntime):
         self,
         message: str,
         mode: MessageDeliveryMode = "queue",
+        *,
+        sender: str = "workflow",
     ) -> None:
         """POST `message` (`"queue"` or `"steer"`) to `ipc.ts` and record its settlement sequence.
 

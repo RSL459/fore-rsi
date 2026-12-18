@@ -337,6 +337,8 @@ class CodexAppServer:
             # Guard against fast turns where `read_messages` already observed `turn/completed`.
             if client_id in self.pending_inputs:
                 self.pending_inputs[client_id] = response["turn"]["id"]
+                if mode == "start" and self.on_prompt_accepted is not None:
+                    self.on_prompt_accepted()
 
     async def interrupt_completed_turns(self) -> None:
         """Interrupt active workflow turns in place via `turn/interrupt` once their step is complete."""

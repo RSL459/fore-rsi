@@ -9,7 +9,6 @@ import os
 import shutil
 import sys
 import time
-from collections import deque
 from collections.abc import AsyncIterator, Sequence
 from contextlib import suppress
 from dataclasses import replace
@@ -30,6 +29,7 @@ from forersi.agent_runtimes.authentication import (
 from forersi.agent_runtimes.base_runtime import (
     AgentRuntime,
     MessageDeliveryMode,
+    PromptStartTimeout,
 )
 from forersi.agent_runtimes.claude_code.context_window import (
     resolve_claude_launch_context,
@@ -80,11 +80,11 @@ class ClaudeCodeAgentRuntime(AgentRuntime):
     Prompt stream & turn state machine:
         turn_events plugin --> GET /inputs (marks `connected = True`)
         send_message(mode) --> enqueue on `steers` (priority) or `queue` (idle-only)
-                           --> `open_inputs` yields `{mode, text}` when `!awaiting_start`
+                           --> `open_inputs` yields `{mode, text}` when `!pending_delivery`
                                and (`steers` non-empty or `active_turn is None`)
         POST /turn:
             +-- "session"  --> bind_session_transcript (link native transcript to workflow store)
-            +-- "start"    --> set `active_turn`; if `workflow`, set `workflow_turn` & clear `awaiting_start`
+            +-- "start"    --> set `active_turn`; if `workflow`, set `workflow_turn` & clear `pending_delivery`
             +-- "complete" --> clear matching turn; latch `failure` if reason not in {"answer", "steered"}
             +-- "failed"   --> latch `failure` and wake `wait_for_settle()`
     """
@@ -122,14 +122,10 @@ class ClaudeCodeAgentRuntime(AgentRuntime):
         self.conversation_id: str | None = None
         self.changed = asyncio.Condition()
         self.active_input_stream: object | None = None
-        self.queue: deque[str] = deque()
-        self.steers: deque[str] = deque()
-        self.awaiting_start = False
         self.awaiting_start_deadline: float | None = None
         self.complete_step_requested = False
         self.active_turn: str | None = None
         self.workflow_turn: str | None = None
-        self.failure: str | None = None
         self.launched_max_subagents: int | None = agent_config.max_subagents
         self.launched_context_settings: tuple[int, int] = (
             agent_config.context_window_tokens,
@@ -392,35 +388,31 @@ class ClaudeCodeAgentRuntime(AgentRuntime):
         """Drain queued/steered prompts via headless `claude -p --output-format stream-json` runs.
 
         Headless turn loop:
-            pop `steers` or `queue` --> `build_headless_command` --> `spawn_headless_tree`
+            select `queue` or `steers` --> `build_headless_command` --> `spawn_headless_tree`
                 --> feed prompt via stdin --> stream NDJSON events (`model`, `tool_use`, `result`)
                 --> wait_for_leader_exit --> `sync_headless_transcript` (`bind_session_transcript`)
                 --> notify `self.changed` until queues empty or failure latched
         """
-        executable = self.headless_executable or await self.ensure_installed()
-        self.headless_executable = executable
         try:
             while not self.closed:
                 async with self.changed:
-                    if self.failure is not None or (not self.steers and not self.queue):
-                        self.awaiting_start = False
+                    if self.failure is not None or (not self.has_ready_steers and not self.queue):
                         self.awaiting_start_deadline = None
                         self.active_turn = None
                         self.workflow_turn = None
                         self.changed.notify_all()
                         return
-                    prompt = self.steers.popleft() if self.steers else self.queue.popleft()
+                    prompt = self.begin_prompt("queue" if self.queue else "steer")
                     turn_id = f"headless-{uuid4().hex}"
                     self.active_turn = turn_id
                     self.workflow_turn = turn_id
-                    self.last_prompt_accepted = True
-                    self.awaiting_start = False
-                    self.awaiting_start_deadline = None
                     self.complete_step_requested = False
                     self.headless_in_flight_tool_ids.clear()
                     self.headless_subagent_tool_ids.clear()
                     self.changed.notify_all()
 
+                executable = self.headless_executable or await self.ensure_installed()
+                self.headless_executable = executable
                 command, profile = self.build_headless_command(executable)
                 environment = {**os.environ, **self.launch_environment()}
                 process, job = await spawn_headless_tree(
@@ -436,19 +428,15 @@ class ClaudeCodeAgentRuntime(AgentRuntime):
                 assert process.stdout is not None and process.stderr is not None
                 stderr_task = asyncio.create_task(process.stderr.read())
                 try:
-                    if process.stdin is not None:
-                        with suppress(BrokenPipeError, ConnectionResetError):
-                            process.stdin.write(prompt.encode("utf-8") + b"\n")
-                            await process.stdin.drain()
-                        process.stdin.close()
+                    assert process.stdin is not None
+                    # Preserve the CLI's own error when it closes stdin early.
+                    with suppress(BrokenPipeError, ConnectionResetError):
+                        process.stdin.write(prompt.encode("utf-8") + b"\n")
+                        await process.stdin.drain()
+                    process.stdin.close()
                     await self.consume_headless_stdout(process.stdout)
-                except asyncio.CancelledError:
+                except BaseException:
                     await terminate_ephemeral_tree(process, job)
-                    stderr_task.cancel()
-                    with suppress(BaseException):
-                        await stderr_task
-                    with suppress(BaseException):
-                        await process.wait()
                     raise
                 finally:
                     # Reap child tree and bind `<uuid>.jsonl` into workflow storage after FD close.
@@ -484,16 +472,22 @@ class ClaudeCodeAgentRuntime(AgentRuntime):
                                 if err_tail
                                 else f"Claude Code headless turn exited with status {rc}"
                             )
+                        elif self.pending_delivery is not None:
+                            self.failure = "Claude Code exited before starting the turn."
                     self.changed.notify_all()
         except Exception as error:
             async with self.changed:
                 if not self.closed and self.failure is None:
                     self.failure = str(error) or type(error).__name__
-                self.awaiting_start = False
                 self.awaiting_start_deadline = None
                 self.active_turn = None
                 self.workflow_turn = None
                 self.complete_step_requested = False
+                self.changed.notify_all()
+        finally:
+            async with self.changed:
+                self.pending_delivery = None
+                self.awaiting_start_deadline = None
                 self.changed.notify_all()
 
     async def consume_headless_stdout(self, stdout: asyncio.StreamReader) -> None:
@@ -504,15 +498,15 @@ class ClaudeCodeAgentRuntime(AgentRuntime):
             chunk = await stdout.read(16384)
             if not chunk:
                 if buffer:
-                    self.apply_headless_stream_line(buffer.decode("utf-8", errors="replace"))
+                    await self.apply_headless_stream_line(buffer.decode("utf-8", errors="replace"))
                 return
             buffer.extend(chunk)
             while (nl := buffer.find(b"\n")) != -1:
                 raw_line = bytes(buffer[:nl]).decode("utf-8", errors="replace")
                 del buffer[: nl + 1]
-                self.apply_headless_stream_line(raw_line)
+                await self.apply_headless_stream_line(raw_line)
 
-    def apply_headless_stream_line(self, raw_line: str) -> None:
+    async def apply_headless_stream_line(self, raw_line: str) -> None:
         """Update model selection, stream activity, and in-flight tool state from one JSONL event."""
         stripped = raw_line.strip()
         if not stripped.startswith("{"):
@@ -525,6 +519,11 @@ class ClaudeCodeAgentRuntime(AgentRuntime):
             return
         kind = event.get("type")
         if kind == "system":
+            if event.get("subtype") == "init":
+                async with self.changed:
+                    self.accept_prompt()
+                    self.awaiting_start_deadline = None
+                    self.changed.notify_all()
             if isinstance(model := event.get("model"), str) and model:
                 self.record_model_selection(model, self.agent_config.effort)
             self.record_stream_activity(assistant_output=False)
@@ -642,8 +641,7 @@ class ClaudeCodeAgentRuntime(AgentRuntime):
             self.headless_subagent_tool_ids.clear()
             if self.headless_active:
                 self.queue.clear()
-                self.steers.clear()
-                self.awaiting_start = False
+                self.pending_delivery = None
                 self.awaiting_start_deadline = None
                 self.active_turn = None
                 self.workflow_turn = None
@@ -751,7 +749,13 @@ class ClaudeCodeAgentRuntime(AgentRuntime):
         if not self.connected:
             raise RuntimeError(self.failure)
 
-    async def send_message(self, message: str, mode: MessageDeliveryMode = "queue") -> None:
+    async def send_message(
+        self,
+        message: str,
+        mode: MessageDeliveryMode = "queue",
+        *,
+        sender: str = "workflow",
+    ) -> None:
         """Enqueue `message` on `self.steers` (`"steer"`) or `self.queue` (`"queue"`).
 
         Called by `BaseAgent.send_message`. Buffers prompts for the connected `open_inputs` stream
@@ -759,38 +763,42 @@ class ClaudeCodeAgentRuntime(AgentRuntime):
         """
         if mode not in {"queue", "steer"} or not message.strip():
             raise ValueError("Claude Code requires a nonempty queue or steer message.")
-        if self.dormant and mode == "steer":
-            raise RuntimeError("Claude Code member has no active workflow turn to steer.")
         if mode == "queue":
             await self.ensure_turn_ready()
             self.last_prompt_accepted = False
         async with self.changed:
-            if self.headless_active:
-                if mode == "steer" and self.workflow_turn is None and not self.awaiting_start:
-                    raise RuntimeError("Claude Code member has no active workflow turn to steer.")
-                if mode == "queue":
-                    self.failure = None
-                (self.steers if mode == "steer" else self.queue).append(message)
-                if self.headless_runner_task is None or self.headless_runner_task.done():
-                    self.awaiting_start = True
-                    self.awaiting_start_deadline = time.monotonic() + self.START_ACK_TIMEOUT_SECONDS
-                    self.headless_runner_task = asyncio.create_task(self.run_headless_turn_loop())
-                self.changed.notify_all()
-                return
-            if not self.connected or self.terminal_id is None:
-                raise RuntimeError("Claude Code's input channel is not connected.")
-            if mode == "steer" and self.workflow_turn is None and not self.awaiting_start:
+            if mode == "steer" and (
+                self.dormant
+                or self.step_completed
+                or self.failure is not None
+                or (self.workflow_turn is None and not self.pending_delivery)
+            ):
                 raise RuntimeError("Claude Code member has no active workflow turn to steer.")
+            if not self.headless_active and (not self.connected or self.terminal_id is None):
+                raise RuntimeError("Claude Code's input channel is not connected.")
             if mode == "queue":
                 self.failure = None
-            (self.steers if mode == "steer" else self.queue).append(message)
+            self.enqueue_prompt(message, mode, sender)
+            if self.headless_active and (
+                self.headless_runner_task is None or self.headless_runner_task.done()
+            ):
+                self.pending_delivery = mode
+                self.awaiting_start_deadline = time.monotonic() + self.START_ACK_TIMEOUT_SECONDS
+                self.headless_runner_task = asyncio.create_task(self.run_headless_turn_loop())
             self.changed.notify_all()
+
+    @property
+    def start_ack_remaining(self) -> float | None:
+        """Time left for the current prompt to start, or None when no start is due."""
+        if self.awaiting_start_deadline is None:
+            return None
+        return max(0.0, self.awaiting_start_deadline - time.monotonic())
 
     async def wait_for_settle(self) -> None:
         """Wait until all queued/steered prompts have started and `self.workflow_turn` completes.
 
         Called by `BaseAgent.wait_for_settle`. Enforces `START_ACK_TIMEOUT_SECONDS` while a
-        streamed prompt awaits `turn.start` (`self.awaiting_start`) so paused plugin prompts raise
+        streamed prompt awaits `turn.start` (`self.pending_delivery`) so paused plugin prompts raise
         a descriptive `RuntimeError` instead of stalling forever, while letting active workflow
         and manual operator turns run without a wall-clock deadline.
         """
@@ -802,28 +810,21 @@ class ClaudeCodeAgentRuntime(AgentRuntime):
                 if not self.connected and not self.headless_active:
                     raise RuntimeError("Claude Code's input channel closed.")
                 if (
-                    not self.steers
-                    and not self.queue
-                    and not self.awaiting_start
+                    not (self.headless_active and self.has_ready_steers)
+                    and not self.has_pending_prompt
                     and self.workflow_turn is None
                 ):
                     return
-                if self.awaiting_start and self.awaiting_start_deadline is not None:
-                    remaining = self.awaiting_start_deadline - time.monotonic()
-                    if remaining <= 0:
-                        self.awaiting_start = False
-                        self.awaiting_start_deadline = None
-                        self.changed.notify_all()
-                        raise RuntimeError(
-                            "Claude Code did not start the workflow turn within "
-                            f"{self.START_ACK_TIMEOUT_SECONDS:.0f}s; plugin input may be paused."
-                        )
-                    try:
-                        await asyncio.wait_for(self.changed.wait(), timeout=remaining)
-                    except TimeoutError:
-                        continue
-                else:
-                    await self.changed.wait()
+                remaining = self.start_ack_remaining
+                if remaining == 0:
+                    raise PromptStartTimeout(
+                        "Claude Code did not start the workflow turn within "
+                        f"{self.START_ACK_TIMEOUT_SECONDS:.0f}s; plugin input may be paused."
+                    )
+                try:
+                    await asyncio.wait_for(self.changed.wait(), timeout=remaining)
+                except TimeoutError:
+                    continue
 
     def reset_step_completion(self) -> None:
         """Clear post-submission turn-completion flags before dispatching a new workflow turn."""
@@ -842,8 +843,7 @@ class ClaudeCodeAgentRuntime(AgentRuntime):
             async with self.changed:
                 if (
                     self.workflow_turn is not None
-                    and not self.awaiting_start
-                    and not self.steers
+                    and not self.pending_delivery
                     and not self.headless_in_flight_tool_ids
                 ):
                     self.complete_step_requested = True
@@ -857,8 +857,7 @@ class ClaudeCodeAgentRuntime(AgentRuntime):
             if (
                 self.connected
                 and self.workflow_turn is not None
-                and not self.awaiting_start
-                and not self.steers
+                and not self.pending_delivery
             ):
                 self.complete_step_requested = True
                 self.changed.notify_all()
@@ -895,11 +894,13 @@ class ClaudeCodeAgentRuntime(AgentRuntime):
         """Return whether the pane or headless channel is live and no CLI flag restart is pending."""
         if self.dormant:
             return await super().is_healthy()
-        if self.config_restart_pending and self.active_turn is None and not self.awaiting_start:
+        if self.config_restart_pending and self.active_turn is None and not self.pending_delivery:
             return False
-        if self.headless_active:
-            return await super().is_healthy()
-        return self.connected and await super().is_healthy()
+        return (
+            self.start_ack_remaining != 0
+            and (self.headless_active or self.connected)
+            and await super().is_healthy()
+        )
 
     def native_session_id(self) -> str | None:
         """Return this member's Claude Code session UUID (live or persisted in `.session`)."""
@@ -1229,7 +1230,7 @@ class ClaudeCodeAgentRuntime(AgentRuntime):
 
         Stream delivery flow:
             `GET /inputs` --> bind `stream_token` (409 if already attached)
-                --> wait for `!awaiting_start` & (`complete_step_requested` | `steers` | idle `queue`)
+                --> wait for `!pending_delivery` & (`complete_step_requested` | `steers` | idle `queue`)
                 --> emit NDJSON `{mode, text}` --> on EOF/cancel: `disconnect(stream_token)`
         """
         if self.active_input_stream is not None:
@@ -1237,42 +1238,39 @@ class ClaudeCodeAgentRuntime(AgentRuntime):
         stream_token = object()
         self.active_input_stream = stream_token
 
+        def input_ready() -> bool:
+            if self.active_input_stream is not stream_token:
+                return True
+            if self.pending_delivery is not None:
+                return False
+            return (
+                self.complete_step_requested
+                or (self.workflow_turn is not None and self.has_ready_steers)
+                or (self.active_turn is None and bool(self.queue))
+            )
+
         async def inputs() -> AsyncIterator[bytes]:
             try:
                 async with self.changed:
                     self.changed.notify_all()
                 while self.active_input_stream is stream_token:
                     async with self.changed:
-                        await self.changed.wait_for(
-                            lambda: (
-                                self.active_input_stream is not stream_token
-                                or (
-                                    not self.awaiting_start
-                                    and (
-                                        self.complete_step_requested
-                                        or self.steers
-                                        or (self.active_turn is None and self.queue)
-                                    )
-                                )
-                            )
-                        )
+                        await self.changed.wait_for(input_ready)
                         if self.active_input_stream is not stream_token:
                             return
                         if self.complete_step_requested:
                             self.complete_step_requested = False
-                            if self.workflow_turn is None or self.steers:
+                            if self.workflow_turn is None or self.has_ready_steers:
                                 continue
                             line = json.dumps({"mode": "complete_step", "text": ""}) + "\n"
                         else:
-                            mode, messages = (
-                                ("steer", self.steers) if self.steers else ("queue", self.queue)
-                            )
-                            self.awaiting_start = True
+                            steering = self.workflow_turn is not None and self.has_ready_steers
+                            text = self.begin_prompt("steer" if steering else "queue")
                             self.awaiting_start_deadline = (
                                 time.monotonic() + self.START_ACK_TIMEOUT_SECONDS
                             )
                             self.changed.notify_all()
-                            line = json.dumps({"mode": mode, "text": messages.popleft()}) + "\n"
+                            line = json.dumps({"mode": self.pending_delivery, "text": text}) + "\n"
                     yield line.encode()
             finally:
                 await self.disconnect(stream_token)
@@ -1314,8 +1312,7 @@ class ClaudeCodeAgentRuntime(AgentRuntime):
                 self.active_turn = event["turnId"]
                 if event["workflow"]:
                     self.workflow_turn = self.active_turn
-                    self.last_prompt_accepted = True
-                    self.awaiting_start = False
+                    self.accept_prompt()
                     self.awaiting_start_deadline = None
             elif kind == "complete":
                 turn = event["turnId"]
@@ -1328,7 +1325,7 @@ class ClaudeCodeAgentRuntime(AgentRuntime):
                         self.failure = f"Claude Code turn ended: {event['reason']}"
             elif kind == "failed":
                 self.failure = event["error"]
-                self.awaiting_start = False
+                self.pending_delivery = None
                 self.awaiting_start_deadline = None
                 self.active_turn = None
                 self.workflow_turn = None
@@ -1346,7 +1343,7 @@ class ClaudeCodeAgentRuntime(AgentRuntime):
         return Response(status_code=200)
 
     async def disconnect(self, stream_token: object | None = None) -> None:
-        """Detach the matching plugin stream, clear pending queues, and wake all turn waiters.
+        """Detach the matching stream, preserve unsent steers, and wake all turn waiters.
 
         When `stream_token` is supplied by `open_inputs`, leaves state untouched if a newer
         reconnected stream has already replaced it.
@@ -1359,9 +1356,8 @@ class ClaudeCodeAgentRuntime(AgentRuntime):
             self.interactive_subagent_turns.clear()
             self.active_input_stream = None
             self.queue.clear()
-            self.steers.clear()
             self.complete_step_requested = False
-            self.awaiting_start = False
+            self.pending_delivery = None
             self.awaiting_start_deadline = None
             self.active_turn = self.workflow_turn = None
             self.changed.notify_all()

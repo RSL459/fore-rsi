@@ -746,8 +746,8 @@ class BaseWorkflow(ABC):
         if steer and agent.state == AgentState.RUNNING:
             try:
                 async with asyncio.timeout(5.0):
-                    await agent.send_message(message, mode="steer")
-                return True
+                    if await agent.send_message(message, mode="steer", sender=sender):
+                        return True
             except (TimeoutError, *TURN_RUNTIME_EXCEPTIONS) as error:
                 logger.warning(
                     "Could not steer {} immediately; queued notice for next turn: {}",

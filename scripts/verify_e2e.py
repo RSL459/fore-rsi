@@ -88,6 +88,7 @@ async def verify_end_to_end(
     from forersi.workflow_runtimes import WorkflowRunner
 
     verify_cli_and_fault_contracts(expect_version=expect_version)
+    await verify_deferred_steers()
     await verify_agy_post_error_retry_state_machine()
     await verify_worker_dispatch()
     await verify_submit_and_failure_reporting()
@@ -2138,6 +2139,173 @@ def verify_cli_and_fault_contracts(*, expect_version: str | None) -> None:
         raise AssertionError(f"Unexpected default step retry prompt: {nudge!r}")
 
 
+async def verify_deferred_steers() -> None:
+    """Read the next queued prompt from Claude's input stream after reconnect and reset."""
+    from starlette.requests import Request
+    from starlette.responses import StreamingResponse
+
+    from forersi import TaskDefaultWorkflow, WorkflowConfig
+    from forersi.agent_runtimes.claude_code.runtime import ClaudeCodeAgentRuntime
+    from forersi.config import AgentConfig
+    from forersi.workflows.task.default.agents.explorer.agent import ExplorerAgent
+
+    with tempfile.TemporaryDirectory(prefix="frsi-steer-") as tmp:
+        workflow = TaskDefaultWorkflow(
+            WorkflowConfig(workflow_name="task-default"),
+            Path(tmp) / "session",
+            cache_directory=Path(tmp) / "cache",
+        )
+        group = await workflow.workgroups.create(workspace_id="w1", workgroup_name="explorers")
+        agent = ExplorerAgent(
+            "explorer-1",
+            group,
+            AgentConfig(harness="claude", model="claude-sonnet-4-6"),
+            workflow=workflow,
+        )
+        runtime = agent.agent_runtime
+        assert isinstance(runtime, ClaudeCodeAgentRuntime)
+        group.agents[agent.agent_name] = agent
+
+        async def attach(terminal: str) -> StreamingResponse:
+            # Supply the PTY endpoint normally mounted by the terminal server.
+            runtime.terminal_id = terminal
+            runtime.dormant = False
+            stream = await runtime.open_inputs(Request({"type": "http"}))
+            assert isinstance(stream, StreamingResponse)
+            return stream
+
+        async def read_prompt(stream: StreamingResponse) -> str:
+            line = await anext(aiter(stream.body_iterator))
+            assert isinstance(line, bytes)
+            return json.loads(line)["text"]
+
+        async def confirm(turn: str) -> None:
+            async def receive() -> dict:
+                event = {
+                    "session_id": runtime.conversation_id,
+                    "event": "start",
+                    "turnId": turn,
+                    "workflow": True,
+                }
+                return {"type": "http.request", "body": json.dumps(event).encode()}
+
+            await runtime.on_turn_event(Request({"type": "http"}, receive))
+
+        async def cancel_wait() -> None:
+            waiter = asyncio.create_task(agent.wait_for_settle())
+            await asyncio.sleep(0)
+            waiter.cancel()
+            with suppress(asyncio.CancelledError):
+                await waiter
+            assert not agent.inbox
+
+        async def expire_start() -> None:
+            runtime.awaiting_start_deadline = time.monotonic() - 1
+            try:
+                await agent.wait_for_settle()
+            except RuntimeError as error:
+                assert "did not start" in str(error)
+            else:
+                raise AssertionError("Expected Claude to report a missed start.")
+            assert not await runtime.is_healthy()
+
+        async with asyncio.timeout(10):
+            stream = await attach("t1")
+            agent.add_to_inbox("initial notice")
+            await agent.send_message("first")
+            await cancel_wait()
+            assert "initial notice" in await read_prompt(stream)
+            await confirm("first")
+            await agent.send_message("accepted", mode="steer")
+            assert await read_prompt(stream) == "accepted"
+            await cancel_wait()
+            await agent.send_message("revision", mode="steer")
+            # Late confirmation consumes only the first steer. Disconnect recovers the rest.
+            await expire_start()
+            assert not agent.inbox
+            await confirm("accepted")
+            await agent.send_message("follow-up", mode="steer")
+            assert await read_prompt(stream) == "revision"
+            await expire_start()
+            runtime.terminal_id = None
+            async with runtime.lifecycle:
+                await runtime.suspend_to_dormant_pane()
+
+            stream = await attach("t2")
+            await agent.send_message("second")
+            delivered = await read_prompt(stream)
+            assert "accepted" not in delivered
+            assert delivered.count("revision") == delivered.count("follow-up") == 1
+            assert delivered.index("revision") < delivered.index("follow-up")
+            assert delivered.endswith("second")
+
+            # The same acknowledgment also covers notices bundled in an ordinary prompt.
+            await agent.send_message("retry notice", mode="steer")
+            runtime.notify_step_completed()
+            assert await workflow.deliver_agent_notice(agent, "later update")
+            await expire_start()
+            await confirm("second")
+            await runtime.disconnect()
+            stream = await attach("t3")
+            await agent.send_message("third")
+            delivered = await read_prompt(stream)
+            assert "revision" not in delivered and "follow-up" not in delivered
+            assert delivered.endswith("third")
+            assert delivered.count("retry notice") == delivered.count("later update") == 1
+            assert delivered.index("retry notice") < delivered.index("later update")
+
+            # An unresolved delivery still owns both notices when the next step tries to start.
+            await expire_start()
+            try:
+                await agent.send_message("premature")
+            except RuntimeError as error:
+                assert "did not start" in str(error)
+            else:
+                raise AssertionError("A new prompt replaced an unresolved delivery.")
+            await runtime.disconnect()
+            stream = await attach("t4")
+            await agent.send_message("fourth")
+            delivered = await read_prompt(stream)
+            assert delivered.count("retry notice") == delivered.count("later update") == 1
+
+            # Pause while the fourth prompt is unconfirmed. Snapshotting must not drain it.
+            agent.add_to_inbox("peer notice", sender="peer")
+            assert await workflow.deliver_agent_notice(agent, "old instruction", sender="peer-b")
+            runtime.notify_step_completed()
+            assert await workflow.deliver_agent_notice(agent, "next step", steer=True)
+            unread = workflow.workgroups.snapshot_pending_inboxes()[agent.get_full_name()]
+            assert [entry.message for entry in unread] == [
+                "retry notice", "later update", "old instruction", "peer notice", "next step"
+            ]
+            assert unread[-3].sender == "peer-b" and unread[-2].sender == "peer"
+            assert runtime.has_pending_prompt and runtime.has_unsettled_steers
+            runtime.terminal_id = None
+            await agent.reset_conversation()
+            assert not runtime.has_unsettled_steers
+            assert workflow.workgroups.snapshot_pending_inboxes()[agent.get_full_name()] == unread
+
+            stream = await attach("t5")
+            await agent.send_message("fifth")
+            delivered = await read_prompt(stream)
+            assert delivered.count("Workflow notices:") == delivered.count("peer notice") == 1
+            runtime.terminal_id = None
+            await group.discard_member(agent)
+            assert workflow.workgroups.snapshot_pending_inboxes()[agent.get_full_name()] == unread
+
+            # A replacement restores the notices. Concluding the session must retire them all.
+            agent = ExplorerAgent("explorer-1", group, runtime.agent_config, workflow=workflow)
+            group.agents[agent.agent_name] = agent
+            runtime = agent.agent_runtime
+            assert isinstance(runtime, ClaudeCodeAgentRuntime)
+            stream = await attach("t6")
+            await agent.send_message("replacement")
+            assert "old instruction" in await read_prompt(stream)
+            assert await workflow.deliver_agent_notice(agent, "last revision", sender="peer-b")
+            workflow.workgroups.clear_pending_inboxes()
+            assert not workflow.workgroups.snapshot_pending_inboxes()
+            await runtime.disconnect()
+
+
 async def verify_agy_post_error_retry_state_machine() -> None:
     """Verify `AntigravityAgentRuntime` preserves `Stop` 404 errors and stays retry-dispatchable."""
     from forersi.agent_runtimes.antigravity.runtime import (
@@ -2178,6 +2346,8 @@ async def verify_agy_post_error_retry_state_machine() -> None:
                     "error": "NOT_FOUND (code 404): Requested entity was not found.",
                 }
 
+        await runtime.send_message("retry notice", mode="steer")
+        await runtime.send_message("follow-up", mode="steer")
         await runtime.on_turn_event(FakeStopRequest())  # type: ignore[arg-type]
         try:
             await runtime.wait_for_settle()
@@ -2186,6 +2356,8 @@ async def verify_agy_post_error_retry_state_machine() -> None:
                 raise AssertionError(f"Expected preserved 404 detail, got: {exc!r}") from exc
         else:
             raise AssertionError("Expected `wait_for_settle()` to raise the 404 turn error.")
+
+        assert runtime.drain_unconsumed_steers() == ["retry notice", "follow-up"]
 
         # After consuming `self.failure`, `agent_state` is still `"error"` on disk until the
         # retry prompt runs; `send_message` + `SETTLED_COMPOSER_STATES` must stay unblocked.
@@ -2201,8 +2373,6 @@ async def verify_agy_post_error_retry_state_machine() -> None:
         runtime.queue.clear()
         await runtime.wait_for_settle()
 
-        # Verify `Stop(fullyIdle=False)` holds the workflow turn open across `idle` status frames
-        # until the background task wakes `PreInvocation` and completes the required step tool.
         class JsonPayloadRequest:
             def __init__(self, body: dict[str, object]) -> None:
                 self.body = body
@@ -2210,12 +2380,26 @@ async def verify_agy_post_error_retry_state_machine() -> None:
             async def json(self) -> dict[str, object]:
                 return self.body
 
-        runtime.reset_step_completion()
-        runtime.workflow_turn_active = True
-        runtime.awaiting_turn_start = True
+        # Stop can run inside a PTY submission, before the next invocation starts.
+        runtime.workflow_turn_active = runtime.active_turn = True
+        await runtime.send_message("revision", mode="steer")
+        async with runtime.changed:
+            runtime.begin_prompt("steer")
+            runtime.awaiting_turn_start = True
+        await runtime.on_turn_event(
+            JsonPayloadRequest(  # type: ignore[arg-type]
+                {"hookEventName": "Stop", "terminationReason": "NO_TOOL_CALL", "fullyIdle": True}
+            )
+        )
+        assert runtime.workflow_turn_active and runtime.awaiting_turn_start
+        async with runtime.changed:
+            runtime.accept_prompt()
+
+        # The next invocation stays tracked even when it backgrounds a task.
         await runtime.on_turn_event(
             JsonPayloadRequest({"hookEventName": "PreInvocation"})  # type: ignore[arg-type]
         )
+        assert runtime.workflow_turn_active and not runtime.awaiting_turn_start
         runtime.apply_status_snapshot({"agent_state": "working", "pending_input_count": 0})
         await runtime.on_turn_event(
             JsonPayloadRequest(  # type: ignore[arg-type]
@@ -2470,6 +2654,7 @@ async def verify_worker_dispatch() -> None:
                 turn = {"id": "one"}
                 await socket.send(json.dumps({"id": request["id"], "result": {"turn": turn}}))
                 await sending
+                assert runtime.last_prompt_accepted and not runtime.has_pending_prompt
                 # A confirmed steer must finish before the caller falls back to the inbox.
                 async with asyncio.timeout(2):
                     steering = asyncio.create_task(runtime.send_message("accepted", mode="steer"))
@@ -7300,10 +7485,10 @@ async def verify_multi_gpu_experimenter_dispatch() -> None:
                 return None
 
             async def record_runtime_send(
-                prompt: str, *, mode: str = "queue"
+                message: str, mode: str = "queue", *, sender: str = "workflow"
             ) -> None:
                 nonlocal queued_dispatches
-                del prompt, mode
+                assert message and mode == "queue" and sender == "workflow"
                 queued_dispatches += 1
 
             exp1.agent_runtime.reconnect = count_reconnect  # type: ignore[method-assign]

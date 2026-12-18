@@ -16,7 +16,7 @@ from enum import StrEnum
 from functools import wraps
 from pathlib import Path
 from subprocess import CalledProcessError
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, TypedDict, TypeVar, overload
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, TypeVar, overload
 
 import httpx2
 from loguru import logger
@@ -28,7 +28,11 @@ from forersi.agent_runtimes import (
     AgentTool,
     create_agent_runtime,
 )
-from forersi.agent_runtimes.base_runtime import MessageDeliveryMode
+from forersi.agent_runtimes.base_runtime import (
+    InboxMessage,
+    MessageDeliveryMode,
+    PromptStartTimeout,
+)
 from forersi.agent_runtimes.tool_mcp import register_agent_tool
 from forersi.config import AgentConfig
 from forersi.workflow_runtimes.ephemeral_subagent import delegate_subagent
@@ -71,13 +75,6 @@ class AgentState(StrEnum):
     PAUSED = "paused"
     RETIRED = "retired"
     FAILED = "failed"
-
-
-class InboxMessage(TypedDict):
-    """Workflow notice queued for native delivery on an agent's next turn."""
-
-    sender: str
-    message: str
 
 
 @dataclass(frozen=True)
@@ -568,20 +565,21 @@ class BaseAgent:
         settled_prompt_after_turn = prompt
         prompt_accepted = False
         transient_failures = 0
+        sent_this_attempt = False
         status: ToolSubmissionStatus = "not_submitted"
         self.active_step_name = expected.step
         self.base_workflow.publish_agent_states()
         try:
             while status == "not_submitted":
                 attempt_started = time.monotonic()
-                sent_this_attempt = False
                 try:
-                    await self.send_message(
-                        active_prompt,
-                        expected_tool_calls=expected,
-                        completion_check=is_step_complete,
-                    )
-                    sent_this_attempt = True
+                    if not sent_this_attempt:
+                        await self.send_message(
+                            active_prompt,
+                            expected_tool_calls=expected,
+                            completion_check=is_step_complete,
+                        )
+                        sent_this_attempt = True
                     await self.wait_for_settle()
                     self.model_verified = True
                     self.base_workflow.set_harness_auth_required(
@@ -589,17 +587,6 @@ class BaseAgent:
                     )
                     prompt_accepted = True
                 except TURN_RUNTIME_EXCEPTIONS as error:
-                    accepted_this_attempt = (
-                        sent_this_attempt and self.agent_runtime.last_prompt_accepted
-                    )
-                    if (
-                        sent_this_attempt
-                        and not accepted_this_attempt
-                        and self.last_dispatched_inbox
-                    ):
-                        self.restore_dispatched_inbox()
-                    if accepted_this_attempt:
-                        prompt_accepted = True
                     calls = self.step_tool_calls
                     if (
                         sent_this_attempt
@@ -616,16 +603,28 @@ class BaseAgent:
                         target_idle = self.idle_state
                         if (
                             not self.base_workflow.shutting_down
-                            and not await self.agent_runtime.is_healthy()
+                            and (
+                                self.agent_runtime.has_pending_prompt
+                                or not await self.agent_runtime.is_healthy()
+                            )
                         ):
                             with suppress(*TURN_RUNTIME_EXCEPTIONS):
                                 if await self.agent_runtime.reconnect(
                                     initial_state=target_idle.value
                                 ):
                                     self.state = target_idle
+                        self.collect_undelivered_messages()
                         if self.state == AgentState.RUNNING:
                             await self.set_state(target_idle)
                         return True
+                    transient_failures, resume = await self.recover_after_turn_error(
+                        error,
+                        attempt=transient_failures + 1,
+                        limit=self.TRANSIENT_TURN_RETRY_LIMIT,
+                        step=expected.step,
+                    )
+                    if sent_this_attempt and resume:
+                        continue
                     # Disarm the interrupted turn without consuming a tool-validation attempt.
                     if (
                         sent_this_attempt
@@ -634,12 +633,9 @@ class BaseAgent:
                         and calls.outcome is None
                     ):
                         calls.outcome = "interrupted"
-                    transient_failures = await self.recover_after_turn_error(
-                        error,
-                        attempt=transient_failures + 1,
-                        limit=self.TRANSIENT_TURN_RETRY_LIMIT,
-                        step=expected.step,
-                    )
+                    if sent_this_attempt and self.agent_runtime.last_prompt_accepted:
+                        prompt_accepted = True
+                    sent_this_attempt = False
                     if (
                         prompt_accepted
                         and active_prompt == settled_prompt_after_turn
@@ -647,17 +643,9 @@ class BaseAgent:
                     ):
                         active_prompt = TRANSIENT_CONTINUATION_PROMPT
                     continue
-                except BaseException:
-                    # Disarm expected tools immediately on cancellation so a late native call cannot
-                    # mutate workflow state after the caller releases its checkout or assignment.
-                    if (
-                        self.step_tool_calls is not None
-                        and self.step_tool_calls.expected is expected
-                    ):
-                        self.step_tool_calls = None
-                    raise
 
                 transient_failures = 0
+                sent_this_attempt = False
                 status = self.tool_submission_status(max_attempts=limit)
                 self.log_step_attempt(
                     expected,
@@ -678,6 +666,9 @@ class BaseAgent:
                     active_prompt = next_prompt
             return status == "submitted"
         finally:
+            # Cancellation or exhausted recovery must disarm tools before releasing the assignment.
+            if (calls := self.active_step_calls) is not None and calls.expected is expected:
+                self.step_tool_calls = None
             self.base_workflow.record_member_turn_usage(self, node_ids=self.active_usage_node_ids())
             if self.active_step_name == expected.step:
                 self.active_step_name = None
@@ -693,14 +684,15 @@ class BaseAgent:
         active_prompt = prompt
         prompt_accepted = False
         transient_failures = 0
+        sent_this_attempt = False
         self.active_step_name = step
         self.base_workflow.publish_agent_states()
         try:
             while True:
-                sent_this_attempt = False
                 try:
-                    await self.send_message(active_prompt)
-                    sent_this_attempt = True
+                    if not sent_this_attempt:
+                        await self.send_message(active_prompt)
+                        sent_this_attempt = True
                     await self.wait_for_settle()
                     self.model_verified = True
                     self.base_workflow.set_harness_auth_required(
@@ -708,23 +700,17 @@ class BaseAgent:
                     )
                     return
                 except TURN_RUNTIME_EXCEPTIONS as error:
-                    accepted_this_attempt = (
-                        sent_this_attempt and self.agent_runtime.last_prompt_accepted
-                    )
-                    if (
-                        sent_this_attempt
-                        and not accepted_this_attempt
-                        and self.last_dispatched_inbox
-                    ):
-                        self.restore_dispatched_inbox()
-                    if accepted_this_attempt:
-                        prompt_accepted = True
-                    transient_failures = await self.recover_after_turn_error(
+                    transient_failures, resume = await self.recover_after_turn_error(
                         error,
                         attempt=transient_failures + 1,
                         limit=self.TRANSIENT_TURN_RETRY_LIMIT,
                         step=step,
                     )
+                    if sent_this_attempt and resume:
+                        continue
+                    if sent_this_attempt and self.agent_runtime.last_prompt_accepted:
+                        prompt_accepted = True
+                    sent_this_attempt = False
                     if prompt_accepted and self.agent_runtime.has_saved_conversation():
                         active_prompt = (
                             "Your previous turn was interrupted by a transient API or connection error. "
@@ -748,20 +734,20 @@ class BaseAgent:
         attempt: int,
         limit: int,
         step: str,
-    ) -> int:
-        """Back off and reconnect after a transient runtime error, returning the updated retry count.
+    ) -> tuple[int, bool]:
+        """Return the retry count and whether to resume waiting for the original dispatch.
 
         Called by `request_submission` and `run_unstructured_turn` using `TRANSIENT_TURN_RETRY_LIMIT`
         so network recovery stays independent of `--max-attempts`. Fails fast on quota/auth
-        exhaustion, shutdown, closed runtimes, or when `reconnect()` reports no saved conversation.
+        exhaustion, shutdown, closed runtimes, or when `reconnect()` cannot restore the member.
 
         Recovery flow:
             classify_turn_error --> quota/auth --> mark FAILED & raise
                                 --> attempt > limit (transient) --> state READY (preserve instance & session) & raise
                                 --> backoff sleep --> runtime healthy?
-                                    +-- Yes --> return `attempt` (caller resends)
+                                    +-- Yes --> resume a late start, otherwise resend
                                     +-- No  --> `reconnect()`
-                                        +-- True  --> state READY --> return `attempt`
+                                        +-- True  --> state READY --> resend
                                         +-- False --> mark FAILED & raise immediately
                                         +-- transient error --> reclassify & retry until limit
         """
@@ -806,9 +792,12 @@ class BaseAgent:
             if self.base_workflow.shutting_down:
                 raise typed_error from error
             if await self.agent_runtime.is_healthy():
-                return attempt
+                # A late start may have already completed during backoff. Read its result once.
+                return attempt, isinstance(error, PromptStartTimeout) and (
+                    self.agent_runtime.last_prompt_accepted or self.agent_runtime.failure is not None
+                )
             logger.info(
-                "{} control channel disconnected; reconnecting saved conversation",
+                "{} control channel disconnected; restarting member runtime",
                 self.get_full_name(),
             )
             try:
@@ -832,23 +821,25 @@ class BaseAgent:
                 await self.set_state(AgentState.FAILED)
                 raise typed_error from error
             self.state = AgentState.READY
-            return attempt
+            return attempt, False
 
     async def send_message(
         self,
         message: str,
         mode: MessageDeliveryMode = "queue",
         *,
+        sender: "BaseAgent | str | None" = None,
         expected_tool_calls: ExpectedToolCalls | None = None,
         completion_check: Callable[[], bool] | None = None,
-    ) -> None:
+    ) -> bool:
         """Prepend unread inbox messages, arm `expected_tool_calls`, and dispatch `message`.
 
         Called by `request_submission`, unstructured role steps (`study_framework`), and
         live task-revision steering (`TaskDefaultWorkflow.update_task_to_agents`).
 
         Delivery flow:
-            wait_for_operator_turn() --> arm StepToolCalls tracker --> drain inbox
+            steer --> completed step? return False so the caller can queue the original notice
+            queue --> wait_for_operator_turn() --> arm StepToolCalls tracker --> drain inbox
                                      --> agent_runtime.send_message(mode="queue" | "steer")
                                          +-- send error --> restore drained inbox messages --> raise
                                          +-- queued     --> set_state(RUNNING)
@@ -857,10 +848,15 @@ class BaseAgent:
             self.sync_accessible_directories()
             await self.refresh_tools_if_needed()
             await self.agent_runtime.wait_for_operator_turn()
+            # The previous dispatch owns its notices until its delivery is resolved.
+            if self.agent_runtime.has_pending_prompt:
+                await self.agent_runtime.wait_for_settle()
         if self.state in (AgentState.RETIRED, AgentState.FAILED):
             raise RuntimeError(
                 f"{self.agent_name} is {self.state.value} and cannot receive workflow prompts."
             )
+        if mode == "steer" and self.agent_runtime.step_completed:
+            return False
         if mode == "steer" and self.state != AgentState.RUNNING:
             raise RuntimeError(
                 f"{self.agent_name} is not running a workflow turn (`{self.state.value}`)."
@@ -868,6 +864,7 @@ class BaseAgent:
 
         previous_step_tool_calls = self.step_tool_calls
         if mode == "queue":
+            self.collect_undelivered_messages()
             self.agent_runtime.reset_step_completion()
         if expected_tool_calls is not None:
             attempt_number = 1
@@ -891,7 +888,7 @@ class BaseAgent:
         ):
             self.step_tool_calls = None
 
-        pending = self.take_inbox()
+        pending = self.take_inbox() if mode == "queue" else []
         if mode == "queue":
             self.last_dispatched_inbox = pending
         try:
@@ -899,7 +896,9 @@ class BaseAgent:
                 now = datetime.now(UTC).astimezone().isoformat(sep=" ", timespec="seconds")
                 inbox_json = json.dumps(pending, ensure_ascii=False)
                 message = f"Workflow notices:\n{inbox_json}\n\n[Current time: {now}]\n{message}"
-            await self.agent_runtime.send_message(message, mode=mode)
+            await self.agent_runtime.send_message(
+                message, mode=mode, sender=self.sender_label(sender)
+            )
         except BaseException:
             # Restore step tracking and prepend unsent inbox items ahead of newer arrivals.
             self.step_tool_calls = previous_step_tool_calls
@@ -915,12 +914,7 @@ class BaseAgent:
             AgentState.PAUSED,
         ):
             await self.set_state(AgentState.RUNNING)
-
-    def restore_dispatched_inbox(self) -> None:
-        """Re-prepend `last_dispatched_inbox` when a buffered runtime dropped a prompt pre-turn."""
-        pending, self.last_dispatched_inbox = self.last_dispatched_inbox, []
-        if pending:
-            self.inbox[:0] = pending
+        return True
 
     async def wait_for_settle(self) -> None:
         """Wait for the active native turn to complete, settling orphaned post-submission waiters in place."""
@@ -954,8 +948,7 @@ class BaseAgent:
                 helper.cancel()
                 with suppress(asyncio.CancelledError):
                     await helper
-            for deferred_notice in self.agent_runtime.drain_unconsumed_steers():
-                self.add_to_inbox(deferred_notice)
+            self.collect_undelivered_messages()
         if self.state == AgentState.RUNNING:
             await self.set_state(self.idle_state)
 
@@ -1009,6 +1002,7 @@ class BaseAgent:
         ):
             return False
         reset = await self.agent_runtime.reset_conversation()
+        self.collect_undelivered_messages()
         if reset:
             self.base_workflow.publish_agent_states()
         return reset
@@ -1068,6 +1062,7 @@ class BaseAgent:
         pausing = fast and bool(self.base_workflow.stop_reason)
         async with AsyncExitStack() as cleanup:
             cleanup.push_async_callback(self.agent_scheduler.release, self)
+            cleanup.callback(self.collect_undelivered_messages)
             cleanup.push_async_callback(self.agent_runtime.close, fast=fast)
             if pausing:
                 await self.set_state(AgentState.PAUSED)
@@ -1083,6 +1078,13 @@ class BaseAgent:
     # Workflow notice buffer delivered natively at turn start
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def sender_label(sender: "BaseAgent | str | None") -> str:
+        """Use the same address for immediately queued and deferred notices."""
+        if isinstance(sender, BaseAgent):
+            return sender.get_full_name()
+        return sender if sender is not None else "workflow"
+
     def add_to_inbox(
         self,
         message: str,
@@ -1090,21 +1092,30 @@ class BaseAgent:
         sender: "BaseAgent | str | None" = None,
     ) -> None:
         """Append a workflow or teammate notice without interrupting an active turn."""
-        sender_label = (
-            "workflow"
-            if sender is None
-            else (sender if isinstance(sender, str) else sender.get_full_name())
-        )
-        self.inbox.append(
-            {
-                "sender": sender_label,
-                "message": message,
-            }
-        )
+        self.inbox.append({"sender": self.sender_label(sender), "message": message})
         self.on_inbox_message(sender=sender if isinstance(sender, BaseAgent) else None)
 
     def on_inbox_message(self, *, sender: "BaseAgent | None") -> None:
         """Hook invoked whenever a workflow or escalation notice is queued in `self.inbox`."""
+
+    def pending_inbox(self) -> list[InboxMessage]:
+        """Snapshot unread messages without taking ownership from an active dispatch."""
+        pending = [] if self.agent_runtime.last_prompt_accepted else self.last_dispatched_inbox
+        return [*pending, *self.agent_runtime.steers, *self.inbox]
+
+    def clear_pending_inbox(self) -> None:
+        """Discard the same unread notices that a checkpoint would save."""
+        self.last_dispatched_inbox.clear()
+        self.agent_runtime.clear_steers()
+        self.inbox.clear()
+
+    def collect_undelivered_messages(self) -> None:
+        """Move unresolved notices back to the inbox once native delivery has ended."""
+        if self.agent_runtime.has_pending_prompt:
+            return
+        pending = self.pending_inbox()
+        self.clear_pending_inbox()
+        self.inbox = pending
 
     def take_inbox(self) -> list[InboxMessage]:
         """Atomically drain and return all currently queued inbox notices."""
