@@ -86,6 +86,7 @@ class CodexAgentRuntime(AgentRuntime):
 
     harness_name = "codex"
     supports_ephemeral_subagent = True
+    DISPATCH_TIMEOUT_SECONDS = 30.0
     NON_INTERACTIVE_SETTINGS = (
         "-c",
         "features.default_mode_request_user_input=false",
@@ -371,8 +372,14 @@ class CodexAgentRuntime(AgentRuntime):
 
     async def open_headless_turn(self) -> bool:
         """Start `CodexAppServer` directly without spawning a `codex --remote` PTY client."""
+        if self.app_server is not None and self.app_server.connection is None:
+            await self.close_app_server()
         if self.app_server is None:
-            await self.open_conversation()
+            try:
+                await self.open_conversation()
+            except BaseException:
+                await self.close_app_server()
+                raise
         return True
 
     async def reset_conversation(self) -> bool:
@@ -399,16 +406,53 @@ class CodexAgentRuntime(AgentRuntime):
         if self.dormant and mode == "steer":
             raise RuntimeError("Codex member has no active workflow turn to steer.")
         if mode == "queue":
+            # EOF may arrive after the previous wait_for_settle returned.
+            if self.app_server is not None and self.app_server.connection is None:
+                await self.recover_idle_server(self.app_server)
             await self.ensure_turn_ready()
+            self.last_prompt_accepted = False
         server = self.app_server
         if server is None:
             raise RuntimeError("Start the Codex member before sending a message.")
-        if mode == "queue":
-            self.last_prompt_accepted = False
-        async with server.register_input() as client_id, self.message_lock:
-            if not self.headless_active and await self.get_agent() is None:
-                raise RuntimeError("The Codex member is no longer running.")
-            await server.submit_message(client_id, message, mode)
+        try:
+            async with server.register_input() as client_id, self.message_lock:
+                if not self.headless_active and await self.get_agent() is None:
+                    raise RuntimeError("The Codex member is no longer running.")
+                if mode == "steer":
+                    # The workflow already bounds steering and queues undelivered notices.
+                    await server.submit_message(client_id, message, mode)
+                    return
+                # An interrupted private worker may have a paused native queue.
+                direct = (
+                    self.headless_active
+                    and len(server.pending_inputs) == 1
+                    and not server.in_flight_items
+                )
+                async with asyncio.timeout(self.DISPATCH_TIMEOUT_SECONDS):
+                    await server.submit_message(client_id, message, "start" if direct else "queue")
+        except BaseException as error:
+            if mode == "queue":
+                timed_out = isinstance(error, TimeoutError)
+                await asyncio.shield(self.recover_idle_server(server, timed_out=timed_out))
+                if timed_out:
+                    raise CodexAppServerError("Codex worker dispatch timed out.") from None
+            raise
+
+    async def recover_idle_server(self, server: CodexAppServer, *, timed_out: bool = False) -> None:
+        """Release idle headless workers or let the workflow reconnect an unresponsive pane."""
+        async with self.lifecycle, self.message_lock:
+            if (
+                self.app_server is not server
+                or self.closed
+                or server.pending_inputs
+                or server.in_flight_items
+                or server.active_subagents_count()
+            ):
+                return
+            if self.headless_active:
+                await self.suspend_to_dormant_pane()
+            elif timed_out:
+                await self.close_app_server()
 
     def mark_prompt_accepted(self) -> None:
         """Record that `CodexAppServer` committed the queued user message into its native thread."""
@@ -416,13 +460,16 @@ class CodexAgentRuntime(AgentRuntime):
 
     async def wait_for_settle(self) -> None:
         """Wait until `self.app_server` observes completion of all registered workflow inputs."""
-        if self.app_server is None:
+        server = self.app_server
+        if server is None:
             raise RuntimeError("Submit a Codex message before waiting for settle.")
         try:
-            await self.app_server.wait_for_settle()
+            await server.wait_for_settle()
         finally:
             with suppress(OSError):
                 await asyncio.to_thread(self.snapshot_portable_storage, self.workflow_directory)
+            if self.headless_active and server.connection is None:
+                await self.recover_idle_server(server)
 
     def has_active_foreground_work(self) -> bool:
         """Return whether `CodexAppServer` currently has an in-flight tool or command item."""
@@ -441,9 +488,13 @@ class CodexAgentRuntime(AgentRuntime):
         try:
             await super().stop_agent_runtime(fast=fast)
         finally:
-            if self.app_server is not None:
-                server, self.app_server = self.app_server, None
-                await server.close()
+            await self.close_app_server()
+
+    async def close_app_server(self) -> None:
+        """Detach the server before shutdown so later dispatches cannot reuse it."""
+        server, self.app_server = self.app_server, None
+        if server is not None:
+            await server.close()
 
     @classmethod
     def has_saved_member(
