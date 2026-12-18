@@ -6,12 +6,14 @@
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from hashlib import sha256
 
 from forersi.agent_runtimes.account_profiles import (
     active_credential_file,
+    read_claude_oauth_account,
     read_json_dict,
     token_claims,
 )
@@ -22,6 +24,7 @@ __all__ = [
     "AccountSnapshot",
     "QuotaPool",
     "account_owner",
+    "claude_account_key",
     "codex_login_tokens",
     "codex_owner",
     "quota_pools",
@@ -42,18 +45,17 @@ class QuotaPool:
     """One display row with the latest reading and its confirmed access paths."""
 
     reading: QuotaReading
-    routes: tuple[str, ...]
+    shared_routes: tuple[str, str] | None = None
     scope: str = ""
 
 
 # Separate verified seat keys from local-only login fingerprints.
 SEAT_PREFIX = "seat:"
 
-# Only native and Pi meters with equivalent provider semantics belong here.
-# The first two entries are the native and Pi names of the plan-wide meter.
+# Empty scope denotes the plan-wide meter. Other scopes must match by model.
 SHARED_PLANS = {
-    "codex": ("openai-codex", frozenset[str]()),
-    "claude": ("anthropic", frozenset({"opus", "sonnet"})),
+    ("codex", "pi.openai-codex"): ("",),
+    ("claude", "pi.anthropic"): ("", "opus", "sonnet"),
 }
 
 
@@ -66,48 +68,37 @@ def quota_pools(
         retain independent readings --> match only known equivalent plan meters
             --> reject conflicting reset times --> select the newest observation
     """
-    result: list[QuotaPool] = []
-    positions: dict[tuple[str, str, str, int], int] = {}
-    for window in windows:
-        route = window.source.removesuffix(".account")
-        single = QuotaPool(window, (route,))
-        owner = owners.get(route)
-        if (
-            not owner
-            or not isinstance(window, SubscriptionWindow)
-            or not window.source.endswith(".account")
-        ):
-            result.append(single)
+    meters = {}
+    for routes, scopes in SHARED_PLANS.items():
+        native, pi = routes
+        owner = owners.get(native)
+        if not owner or owner != owners.get(pi):
             continue
-        for service, (provider, scopes) in SHARED_PLANS.items():
-            if route not in (service, f"pi.{provider}"):
-                continue
-            limit = window.limit_id.casefold()
-            if limit == (service if route == service else provider):
-                scope = ""
-            elif limit in scopes:
-                scope = limit
-            else:
-                break
-            key = (service, owner, scope, window.window_minutes)
-            if key not in positions:
-                positions[key] = len(result)
-                break
-            index = positions[key]
-            prior = result[index]
-            previous = prior.reading
-            if route in prior.routes or (
-                previous.resets_at is not None
-                and window.resets_at is not None
-                and previous.resets_at != window.resets_at
-            ):
-                break
-            newest = window if window.observed_at > previous.observed_at else previous
-            result[index] = QuotaPool(newest, (service, f"pi.{provider}"), scope)
-            single = None
-            break
-        if single is not None:
-            result.append(single)
+        for route in routes:
+            for scope in scopes:
+                limit = scope or route.removeprefix("pi.")
+                meters[f"{route}.account", limit] = (routes, scope)
+
+    result: list[QuotaPool] = []
+    positions: dict[tuple[str, str, int], int] = {}
+    for window in windows:
+        meter = meters.get((window.source, window.limit_id.casefold()))
+        if meter and isinstance(window, SubscriptionWindow):
+            routes, scope = meter
+            key = (routes[0], scope, window.window_minutes)
+            index = positions.setdefault(key, len(result))
+            if index < len(result):
+                prior = result[index].reading
+                same_reset = (
+                    prior.resets_at is None
+                    or window.resets_at is None
+                    or prior.resets_at == window.resets_at
+                )
+                if prior.source != window.source and same_reset and not result[index].shared_routes:
+                    newest = max(prior, window, key=lambda reading: reading.observed_at)
+                    result[index] = QuotaPool(newest, routes, scope)
+                    continue
+        result.append(QuotaPool(window))
     return tuple(result)
 
 
@@ -117,6 +108,21 @@ def account_owner(service: str, workspace: object, member: object) -> str:
         if not isinstance(value, str) or not value or value.strip() != value:
             return ""
     return SEAT_PREFIX + sha256(json.dumps([service, workspace, member]).encode()).hexdigest()
+
+
+def claude_account_key() -> str:
+    """Only a direct Claude Code login with both stable IDs can match Pi's OAuth profile."""
+    overrides = ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY")
+    if any(os.environ.get(name) for name in overrides):
+        return ""
+    oauth = read_claude_oauth_account()
+    organization, member = oauth.get("organizationUuid"), oauth.get("accountUuid")
+    if owner := account_owner("claude", organization, member):
+        return owner
+    user = member if isinstance(member, str) and member.strip() else oauth.get("emailAddress")
+    if not isinstance(user, str) or not user.strip():
+        return ""
+    return sha256(json.dumps([organization, user.strip()]).encode()).hexdigest()
 
 
 def codex_login_tokens() -> dict[str, object]:

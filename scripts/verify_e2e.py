@@ -16842,99 +16842,59 @@ async def verify_scalable_pool_usage_and_reporting() -> None:
             # Current account readings override only their own provider's transcript.
             from forersi.agent_runtimes.subscription_quota import parse_account_windows
 
-            with (pi_member / "session.jsonl").open("a", encoding="utf-8") as stream:
-                pi_event = {
-                    "type": "custom",
-                    "customType": "forersi-quota",
-                    "timestamp": event["timestamp"],
-                    "data": {
-                        "limit_id": "openai-codex",
-                        "primary": {"window_minutes": 300, "used_percent": 23},
+            pi_events = {
+                "forersi-quota": {
+                    "limit_id": "openai-codex",
+                    "primary": {"window_minutes": 300, "used_percent": 23},
+                },
+                "forersi-rate-limits": {
+                    "provider": "future-provider",
+                    "model": "demo",
+                    "counters": {
+                        "requests": {"remaining": 0, "resets_at": now + 3600},
+                        "tokens": {"remaining": 42, "resets_at": now - 1},
+                        "input-tokens": {"remaining": True},
                     },
-                }
-                stream.write(json.dumps(pi_event) + "\n")
-                stream.write(
-                    json.dumps(
-                        {
-                            "type": "custom",
-                            "customType": "forersi-rate-limits",
-                            "timestamp": event["timestamp"],
-                            "data": {
-                                "provider": "future-provider",
-                                "model": "demo",
-                                "counters": {
-                                    "requests": {"remaining": 0, "resets_at": now + 3600},
-                                    "tokens": {"remaining": 42, "resets_at": now - 1},
-                                    "input-tokens": {"remaining": True},
-                                },
-                            },
-                        }
-                    )
-                    + "\n"
-                )
+                },
+            }
+            with (pi_member / "session.jsonl").open("a", encoding="utf-8") as stream:
+                for event_type, data in pi_events.items():
+                    pi_event = {
+                        "type": "custom",
+                        "customType": event_type,
+                        "timestamp": event["timestamp"],
+                        "data": data,
+                    }
+                    stream.write(json.dumps(pi_event) + "\n")
             with_pi = collect_session_usage(sess)
+            codex_limits = {
+                "primary": {"usedPercent": 0, "windowDurationMins": 300},
+                "secondary": {"usedPercent": True, "windowDurationMins": 10080},
+            }
+            buckets = [
+                {"id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0.2718},
+                {"id": "3p-5h", "window": "5h", "remaining_fraction": 0},
+                {"id": "invalid", "window": "5h", "remaining_fraction": 20},
+            ]
+            claude_limits = [
+                {
+                    "kind": "weekly_scoped",
+                    "scope": {"model": {"display_name": "Sonnet"}},
+                    "percent": 10,
+                    "resets_at": "2099-12-03T10:00:00Z",
+                }
+            ]
             live = (
                 parse_account_windows(
-                    "codex",
-                    {
-                        "rateLimitsByLimitId": {
-                            "codex": {
-                                "primary": {"usedPercent": 0, "windowDurationMins": 300},
-                                "secondary": {"usedPercent": True, "windowDurationMins": 10080},
-                            }
-                        }
-                    },
-                    now,
+                    "codex", {"rateLimitsByLimitId": {"codex": codex_limits}}, now
                 )
                 + parse_account_windows(
                     "antigravity",
-                    {
-                        "status": "SUCCESS",
-                        "command": {
-                            "data": {
-                                "groups": [
-                                    {
-                                        "buckets": [
-                                            {
-                                                "id": "gemini-weekly",
-                                                "window": "weekly",
-                                                "remaining_fraction": 0.2718,
-                                            },
-                                            {
-                                                "id": "3p-5h",
-                                                "window": "5h",
-                                                "remaining_fraction": 0,
-                                            },
-                                            {
-                                                "id": "invalid",
-                                                "window": "5h",
-                                                "remaining_fraction": 20,
-                                            },
-                                        ]
-                                    }
-                                ]
-                            }
-                        },
-                    },
+                    {"status": "SUCCESS", "command": {"data": {"groups": [{"buckets": buckets}]}}},
                     now,
                 )
                 + parse_account_windows(
-                    "claude",
-                    {
-                        "usage_report": {
-                            "rate_limits": {
-                                "limits": [
-                                    {
-                                        "kind": "weekly_scoped",
-                                        "scope": {"model": {"display_name": "Sonnet"}},
-                                        "percent": 10,
-                                        "resets_at": "2099-12-03T10:00:00Z",
-                                    },
-                                ]
-                            }
-                        }
-                    },
-                    now,
+                    "claude", {"usage_report": {"rate_limits": {"limits": claude_limits}}}, now
                 )
             )
             view = format_subscription_quota(with_pi, is_zh=False, accounts=live)
@@ -23224,7 +23184,6 @@ async def verify_outputs_and_tui(session_dir: Path) -> None:
         if (
             app.details.tab != "cost-tab"
             or not app.details.members_expanded
-            or "Models & budgets" not in cost_text
             or "pi/example" in cost_text
             or "37% left" in cost_text
             or "$1.52 / $10.00" not in cost_text
@@ -31573,7 +31532,18 @@ def run_in_isolated_sandbox(raw_args: list[str]) -> int:
             "MPLBACKEND": "Agg",
             "MPLCONFIGDIR": str(mpl),
         }
-        env.pop("PYTHONPATH", None)
+        # Account discovery must never query a developer's providers from the test UI.
+        for name in tuple(env):
+            if name.endswith("_API_KEY") or name in {
+                "PYTHONPATH",
+                "PI_CODING_AGENT_DIR",
+                "CODEX_HOME",
+                "CLAUDE_CONFIG_DIR",
+                "CLAUDE_CODE_OAUTH_TOKEN",
+                "ANTHROPIC_AUTH_TOKEN",
+                "COPILOT_GITHUB_TOKEN",
+            }:
+                del env[name]
         try:
             returncode = subprocess.run(
                 [sys.executable, "-P", str(Path(__file__).resolve()), *raw_args],

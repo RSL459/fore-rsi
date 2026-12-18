@@ -42,6 +42,7 @@ __all__ = [
     "inspect_local_harness_account",
     "list_account_profiles",
     "read_agy_account_email",
+    "read_claude_oauth_account",
     "read_codex_account_email",
     "read_json_dict",
     "read_pi_provider_summary",
@@ -166,23 +167,10 @@ def inspect_local_harness_account(
             "claude",
             resolved_home / ".local" / "bin" / ("claude.exe" if os.name == "nt" else "claude"),
         )
-        config_directory = os.environ.get("CLAUDE_CONFIG_DIR")
-        claude_config_path = (
-            Path(config_directory).expanduser() / ".claude.json"
-            if config_directory
-            else (resolved_home / ".claude.json")
-        )
-        claude_data = read_json_dict(claude_config_path)
-        oauth_account = claude_data.get("oauthAccount")
-        has_oauth = isinstance(oauth_account, Mapping) and bool(
-            oauth_account.get("accountUuid") or oauth_account.get("emailAddress")
-        )
+        oauth_account = read_claude_oauth_account(resolved_home)
+        has_oauth = bool(oauth_account.get("accountUuid") or oauth_account.get("emailAddress"))
         has_api_key = bool(os.environ.get("ANTHROPIC_API_KEY"))
-        email_address = (
-            str(oauth_account.get("emailAddress") or "").strip()
-            if (has_oauth and isinstance(oauth_account, Mapping))
-            else ""
-        )
+        email_address = str(oauth_account.get("emailAddress") or "").strip()
         return LocalHarnessAccountSnapshot(
             harness=normalized_harness,
             cli_installed=executable is not None,
@@ -475,6 +463,13 @@ def read_agy_account_email(home: Path) -> str:
         if (email_match := EMAIL_TOKEN_RE.search(raw_state)) is not None:
             return email_match.group(0)
     return ""
+
+
+def read_claude_oauth_account(home: Path | None = None) -> dict[str, object]:
+    """Read the OAuth account from the active Claude Code profile."""
+    directory = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home or Path.home()).expanduser()
+    account = read_json_dict(directory / ".claude.json").get("oauthAccount")
+    return account if isinstance(account, dict) else {}
 
 
 def read_codex_account_email(auth_data: Mapping[str, object]) -> str:

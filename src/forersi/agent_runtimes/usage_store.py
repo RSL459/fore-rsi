@@ -55,6 +55,7 @@ __all__ = [
     "lookup_cached_member",
     "merge_codex_rollout_files",
     "parse_usage_map",
+    "quota_event_time",
     "sort_usage_map",
     "stat_sig",
     "store_cached_member",
@@ -202,6 +203,16 @@ class TokenUsage:
         )
 
 
+def quota_event_time(value: object) -> float | None:
+    """Read a timezone-aware transcript timestamp, preserving fractional seconds."""
+    if isinstance(value, str):
+        with suppress(ValueError, OSError, OverflowError):
+            stamp = datetime.fromisoformat(value)
+            if stamp.tzinfo is not None:
+                return stamp.timestamp()
+    return None
+
+
 class QuotaObservation(BaseModel, frozen=True, strict=True):
     """One provider observation. All timestamps use Unix seconds, independent of task clocks."""
 
@@ -226,8 +237,8 @@ class QuotaObservation(BaseModel, frozen=True, strict=True):
         """Return the backend prefix of the native source field."""
         return self.source.partition(".")[0]
 
-    @classmethod
-    def read_saved(cls, raw: object) -> tuple[QuotaReading, ...]:
+    @staticmethod
+    def read_saved(raw: object) -> tuple[QuotaReading, ...]:
         """Discard malformed entries without losing the member's token accounting."""
         windows: list[QuotaReading] = []
         if isinstance(raw, list):
@@ -247,6 +258,33 @@ class SubscriptionWindow(QuotaObservation):
 
     window_minutes: int = Field(gt=0)
     remaining_percent: float = Field(ge=0, le=100)
+
+    @classmethod
+    def from_rate_limits(cls, source: str, limits: object, timestamp: object) -> tuple[Self, ...]:
+        """Read the rolling limits shared by Codex events and Pi's Codex response headers."""
+        observed_at = quota_event_time(timestamp)
+        if not isinstance(limits, dict) or observed_at is None:
+            return ()
+        windows = []
+        for key in ("primary", "secondary"):
+            window = limits.get(key)
+            if not isinstance(window, dict):
+                continue
+            used = window.get("used_percent")
+            if type(used) not in (float, int) or not 0 <= used <= 100:
+                continue
+            with suppress(ValidationError):
+                windows.append(
+                    cls(
+                        source=source,
+                        limit_id=limits.get("limit_id") or "codex",
+                        window_minutes=window.get("window_minutes"),
+                        remaining_percent=100 - used,
+                        observed_at=observed_at,
+                        resets_at=window.get("resets_at"),
+                    )
+                )
+        return tuple(windows)
 
     def expired(self, now: float) -> bool:
         """Never carry a reading across a reset or beyond a full window if reset is absent."""

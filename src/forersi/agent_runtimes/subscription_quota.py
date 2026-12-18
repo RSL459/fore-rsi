@@ -11,7 +11,6 @@ import os
 import re
 from collections.abc import Iterator
 from contextlib import suppress
-from datetime import datetime
 from pathlib import Path
 from time import time
 from typing import Any
@@ -21,7 +20,11 @@ from pydantic import ValidationError
 from forersi.agent_runtimes.ephemeral import run_headless_cli
 from forersi.agent_runtimes.installation import find_installed_cli, resolve_cli_executable
 from forersi.agent_runtimes.quota_pools import codex_login_tokens
-from forersi.agent_runtimes.usage_store import SubscriptionWindow, latest_subscription_windows
+from forersi.agent_runtimes.usage_store import (
+    SubscriptionWindow,
+    latest_subscription_windows,
+    quota_event_time,
+)
 
 __all__ = ["parse_account_windows", "query_account_windows"]
 
@@ -204,8 +207,7 @@ def reset_timestamp(value: object) -> int | None:
     """Convert an optional timezone-aware provider timestamp to Unix seconds."""
     if value is None:
         return None
-    if isinstance(value, str):
-        stamp = datetime.fromisoformat(value)
-        if stamp.tzinfo is not None:
-            return int(stamp.timestamp())
-    raise ValueError("Invalid quota reset time")
+    stamp = quota_event_time(value)
+    if stamp is None:
+        raise ValueError("Invalid quota reset time")
+    return int(stamp)

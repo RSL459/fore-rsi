@@ -583,9 +583,11 @@ def format_subscription_quota(
         window = group.reading
         source = window.harness
         pool = source if window.limit_id == source else f"{source}/{window.limit_id}"
-        if len(group.routes) > 1:
-            native, pi = group.routes
+        origin = ""
+        if group.shared_routes:
+            native, pi = group.shared_routes
             title = "Codex" if native == "codex" else "Claude Code"
+            origin = "Pi" if source == "pi" else title
             paths = f"{title} + Pi/{pi.removeprefix('pi.')}"
             if group.scope:
                 paths += f" ({group.scope.title()})"
@@ -654,8 +656,7 @@ def format_subscription_quota(
             reset_label = ""
         else:
             reset_label = "重置时间未知" if is_zh else "reset unknown"
-        if len(group.routes) > 1:
-            origin = "Pi" if source == "pi" else title
+        if origin:
             stamp = f"{origin} 查询于 {observed}" if is_zh else f"{origin} checked {observed}"
         elif window.source.endswith(".account"):
             stamp = f"当前账号查询于 {observed}" if is_zh else f"current account checked {observed}"

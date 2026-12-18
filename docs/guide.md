@@ -138,7 +138,7 @@ The Coordinator queues that direction for the next available Explorer in the `ex
 
 ### Check subscription quota
 
-Press `b` to open Accounts, Models & Budgets, or select Models & budgets in Cost & usage. The budget panel shows the provider pool, period, amount left, reset time if available, and the source and local time of each reading. Roles using the same pool share a single reading per period.
+Press `b` to open Accounts, Models & Budgets. The budget panel shows the provider pool, period, amount left, reset time if available, and the source and local time of each reading. Roles using the same pool share a single reading per period.
 
 On startup, local sessions check signed-in accounts through the Codex app server (`account/rateLimits/read`) and Antigravity (`agy usage --json`). Antigravity can report separate Gemini and Claude/GPT pools. For Claude Code 2.1.273 or later, ForeRSI tries the built-in `/usage` when the CLI and subscription support a structured usage report. Viewers share results for up to five minutes. Select Refresh to check again and reread the session logs. Switching a saved account clears the previous account’s reading. SSH mirrors skip local account queries.
 

@@ -7,21 +7,21 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from contextlib import suppress
-from datetime import datetime
 from pathlib import Path
 
-from forersi.agent_runtimes.codex.usage import codex_subscription_windows
 from forersi.agent_runtimes.pricing import ModelPricing, int_field
 from forersi.agent_runtimes.usage_store import (
     MemberAccumulator,
     MemberUsage,
     QuotaAmount,
     QuotaReading,
+    SubscriptionWindow,
     decode_member_entry,
     infer_role_name,
     iter_jsonl_dicts,
     latest_subscription_windows,
     lookup_cached_member,
+    quota_event_time,
     stat_sig,
     store_cached_member,
 )
@@ -189,16 +189,14 @@ def resolve_pi_transcripts(member_dir: Path) -> tuple[Path, ...]:
 
 def slim_pi_record(parsed: dict[str, object]) -> dict[str, object] | None:
     """Retain only assistant usage and allowlisted Pi quota metadata from one JSONL row."""
-    if parsed.get("type") == "custom" and parsed.get("customType") == "forersi-rate-limits":
-        return {"subscription_windows": pi_rate_counters(parsed)}
-    if parsed.get("type") == "custom" and parsed.get("customType") == "forersi-quota":
-        return {
-            "subscription_windows": tuple(
-                codex_subscription_windows(
-                    parsed.get("data"), parsed.get("timestamp"), source="pi.codex_headers"
-                )
+    if parsed.get("type") == "custom":
+        if parsed.get("customType") == "forersi-rate-limits":
+            return {"subscription_windows": pi_rate_counters(parsed)}
+        if parsed.get("customType") == "forersi-quota":
+            windows = SubscriptionWindow.from_rate_limits(
+                "pi.codex_headers", parsed.get("data"), parsed.get("timestamp")
             )
-        }
+            return {"subscription_windows": windows}
     slim: dict[str, object] = {}
     if "id" in parsed:
         slim["id"] = parsed["id"]
@@ -213,15 +211,8 @@ def slim_pi_record(parsed: dict[str, object]) -> dict[str, object] | None:
 def pi_rate_counters(entry: dict[str, object]) -> tuple[QuotaAmount, ...]:
     """Read numeric response counters scoped to the responding Pi provider and model."""
     data = entry.get("data")
-    stamp = entry.get("timestamp")
-    if not isinstance(data, dict) or not isinstance(stamp, str):
-        return ()
-    try:
-        observed = datetime.fromisoformat(stamp)
-        if observed.tzinfo is None:
-            return ()
-        observed_at = observed.timestamp()
-    except (ValueError, OSError, OverflowError):
+    observed_at = quota_event_time(entry.get("timestamp"))
+    if not isinstance(data, dict) or observed_at is None:
         return ()
     provider, model, counters = data.get("provider"), data.get("model"), data.get("counters")
     if not isinstance(provider, str) or not provider or not isinstance(counters, dict):

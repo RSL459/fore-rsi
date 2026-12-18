@@ -56,6 +56,14 @@ def render_cost_view(details: ProgressDetails, summary: SessionUsageSummary) -> 
     app = details.app
     budgets = app.task_budgets
     resources = read_resource_telemetry(app.session_directory, app.items)
+    if (
+        summary.is_empty
+        and not budgets.has_any
+        and resources.configured_count == 0
+        and resources.host.disk_total_gib <= 0.0
+    ):
+        return Text(app.tr("No token or experiment usage recorded yet"), style="dim")
+
     parts: list[RenderableType] = []
     tot = summary.total
 
@@ -168,17 +176,19 @@ def render_cost_view(details: ProgressDetails, summary: SessionUsageSummary) -> 
         )
         kpi_pills.append(host_pill)
 
-    if not kpi_pills and not budgets.has_any and summary.is_empty:
-        kpi_pills.append(Text(app.tr("No token or experiment usage recorded yet"), style="dim"))
-    kpi_pills.append(
-        Text(
+    if kpi_pills:
+        cfg_pill = Text(no_wrap=True)
+        cfg_pill.append(
             f"⚙ {app.tr('Models & budgets')} (b)",
-            style=Style(color=COLOR_BLUE, bold=True, meta={"@click": "app.open_budget_settings"}),
-            no_wrap=True,
+            style=Style(
+                color=COLOR_BLUE,
+                bold=True,
+                meta={"@click": "app.open_budget_settings"},
+            ),
         )
-    )
-    max_kpi_width = min(TABLE_MAX_WIDTH, details.available_content_width())
-    parts.extend(layout_kpi_pills(kpi_pills, max_width=max_kpi_width))
+        kpi_pills.append(cfg_pill)
+        max_kpi_width = min(TABLE_MAX_WIDTH, details.available_content_width())
+        parts.extend(layout_kpi_pills(kpi_pills, max_width=max_kpi_width))
 
     # Section 1a: Live experiment compute slots and local workstation resources.
     if resources.configured_count > 0 or host.disk_total_gib > 0.0:
@@ -198,7 +208,7 @@ def render_cost_view(details: ProgressDetails, summary: SessionUsageSummary) -> 
         if res_expanded:
             parts.extend(render_compute_and_host_section(details, resources))
 
-    # Section 1b: Per-harness spend, optional cap, and runtime alerts.
+    # Section 1b: Per-harness spend, optional cap, and live quota status.
     harness_keys = list(
         dict.fromkeys([*summary.by_harness.keys(), *budgets.harness_budgets.keys()])
     )
@@ -423,7 +433,7 @@ def build_harness_budget_table(
     summary: SessionUsageSummary,
     harness_keys: list[str],
 ) -> Table:
-    """Render per-harness usage, configured USD/token caps, and runtime alerts."""
+    """Render per-harness usage, configured USD/token caps, and quota health."""
     app = details.app
     budgets = app.task_budgets
     pause_diag = app.current_pause_diagnostic()
@@ -477,7 +487,7 @@ def build_harness_budget_table(
             eta_sfx = f" ({pause_diag.reset_eta})" if pause_diag.reset_eta else ""
             status_cell = Text(f"! {app.tr('Quota out')}{eta_sfx}", style=f"bold {COLOR_AMBER}")
         else:
-            status_cell = Text("")
+            status_cell = Text(f"● {app.tr('Healthy')}", style=COLOR_GREEN)
         table.add_row(
             Text(display_harness_badge(hk), style="bold"),
             format_usd(u.cost_usd),

@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 from contextlib import suppress
 from hashlib import sha256
 from pathlib import Path
@@ -23,7 +22,7 @@ from forersi.agent_runtimes.pi.quota import configured_pi_providers, pi_account_
 from forersi.agent_runtimes.quota_pools import (
     SEAT_PREFIX,
     AccountSnapshot,
-    account_owner,
+    claude_account_key,
     codex_login_tokens,
     codex_owner,
 )
@@ -262,10 +261,6 @@ def account_key(harness: str) -> str:
     """Invalidate cached observations when the native login or active account changes."""
     if harness.startswith("pi."):
         return pi_account_key(harness.removeprefix("pi."))
-    account = inspect_local_harness_account(harness)
-    if not account.has_oauth or (harness != "codex" and account.has_api_key):
-        return ""
-    identity = account.identity.strip()
     if harness == "codex":
         tokens = codex_login_tokens()
         workspace = tokens.get("account_id")
@@ -277,23 +272,13 @@ def account_key(harness: str) -> str:
             return ""
         identity = json.dumps([workspace, access])
     elif harness == "claude":
-        if os.environ.get("CLAUDE_CODE_OAUTH_TOKEN") or os.environ.get("ANTHROPIC_AUTH_TOKEN"):
+        return claude_account_key()
+    else:
+        account = inspect_local_harness_account(harness)
+        if not account.has_oauth or account.has_api_key or not account.identity.strip():
             return ""
-        path = (
-            Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home()).expanduser() / ".claude.json"
-        )
-        oauth = read_json_dict(path).get("oauthAccount")
-        if not isinstance(oauth, dict):
-            return ""
-        organization, member = oauth.get("organizationUuid"), oauth.get("accountUuid")
-        if owner := account_owner("claude", organization, member):
-            return owner
-        if isinstance(member, str) and member.strip():
-            identity = member.strip()
-        if not identity:
-            return ""
-        identity = json.dumps([organization, identity])
-    return sha256(identity.encode()).hexdigest() if identity else ""
+        identity = account.identity.strip()
+    return sha256(identity.encode()).hexdigest()
 
 
 def local_session(directory: Path) -> bool:

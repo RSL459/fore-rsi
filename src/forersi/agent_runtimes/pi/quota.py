@@ -20,11 +20,16 @@ import httpx2
 
 from forersi.agent_runtimes.account_profiles import (
     active_credential_file,
-    inspect_local_harness_account,
     read_json_dict,
 )
 from forersi.agent_runtimes.pi.quota_formats import parse_pi_quota
-from forersi.agent_runtimes.quota_pools import AccountSnapshot, account_owner, codex_owner
+from forersi.agent_runtimes.quota_pools import (
+    SEAT_PREFIX,
+    AccountSnapshot,
+    account_owner,
+    claude_account_key,
+    codex_owner,
+)
 
 __all__ = ["ENDPOINTS", "configured_pi_providers", "pi_account_key", "query_pi_quota"]
 
@@ -147,9 +152,7 @@ async def query_pi_quota(provider: str, fingerprint: str) -> AccountSnapshot:
             if payload.get("account_id") not in (None, login.account):
                 return AccountSnapshot()
             owner = codex_owner(login.account, login.token)
-        elif (
-            result and provider == "anthropic" and inspect_local_harness_account("claude").has_oauth
-        ):
+        elif result and provider == "anthropic" and claude_account_key().startswith(SEAT_PREFIX):
             # Pi stores an opaque access token. Read only the two IDs needed to match the seat.
             with suppress(httpx2.HTTPError, ValueError, OSError, RecursionError):
                 async with asyncio.timeout(3):
