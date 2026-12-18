@@ -316,6 +316,7 @@ class ProgressDetails(Vertical):
                 lang,
                 usage.total,
                 tuple(usage.by_harness.items()),
+                self.app.team_snapshot.quota_notices,
                 self.app.task_budgets.time_budget,
                 self.app.task_budgets.token_budget,
                 self.app.task_budgets.cost_budget,

@@ -15,10 +15,14 @@ import json
 import re
 import threading
 from collections import OrderedDict, defaultdict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from datetime import datetime
 from pathlib import Path
+from typing import Literal, Self
+
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
 from forersi.agent_runtimes.pricing import (
     ModelPricing,
@@ -37,12 +41,17 @@ __all__ = [
     "MEMBER_USAGE_CACHE",
     "MemberAccumulator",
     "MemberUsage",
+    "QuotaAmount",
+    "QuotaObservation",
+    "QuotaReading",
+    "SubscriptionWindow",
     "TokenUsage",
     "can_use_claude_transcript_link",
     "decode_member_entry",
     "encode_member_stem",
     "infer_role_name",
     "iter_jsonl_dicts",
+    "latest_subscription_windows",
     "lookup_cached_member",
     "merge_codex_rollout_files",
     "parse_usage_map",
@@ -193,6 +202,116 @@ class TokenUsage:
         )
 
 
+class QuotaObservation(BaseModel, frozen=True, strict=True):
+    """One provider observation. All timestamps use Unix seconds, independent of task clocks."""
+
+    source: str = Field(pattern=r"^[A-Za-z0-9_.-]+$")
+    limit_id: str = Field(pattern=r"^[A-Za-z0-9_.-]+$")
+    observed_at: float = Field(gt=0)
+    resets_at: int | None = Field(default=None, gt=0)
+
+    @field_validator("observed_at", "resets_at")
+    @classmethod
+    def validate_local_timestamp(cls, value: int | float | None) -> int | float | None:
+        """Reject timestamps outside the local platform's supported calendar range."""
+        if value is not None:
+            try:
+                datetime.fromtimestamp(value)
+            except (OSError, OverflowError, ValueError) as error:
+                raise ValueError("Unsupported subscription timestamp") from error
+        return value
+
+    @property
+    def harness(self) -> str:
+        """Return the backend prefix of the native source field."""
+        return self.source.partition(".")[0]
+
+    @classmethod
+    def read_saved(cls, raw: object) -> tuple[QuotaReading, ...]:
+        """Discard malformed entries without losing the member's token accounting."""
+        windows: list[QuotaReading] = []
+        if isinstance(raw, list):
+            for entry in raw:
+                if not isinstance(entry, dict):
+                    continue
+                try:
+                    model = QuotaAmount if "unit" in entry else SubscriptionWindow
+                    windows.append(model.model_validate(entry))
+                except ValidationError:
+                    continue
+        return latest_subscription_windows(windows)
+
+
+class SubscriptionWindow(QuotaObservation):
+    """An observed percentage for a rolling subscription window."""
+
+    window_minutes: int = Field(gt=0)
+    remaining_percent: float = Field(ge=0, le=100)
+
+    def expired(self, now: float) -> bool:
+        """Never carry a reading across a reset or beyond a full window if reset is absent."""
+        if self.resets_at is not None:
+            return now >= self.resets_at
+        return now - self.observed_at >= self.window_minutes * 60
+
+
+class QuotaAmount(QuotaObservation):
+    """An absolute provider balance, plan allowance or short-lived request limit."""
+
+    kind: Literal["balance", "key", "organization", "rate", "plan"]
+    unit: str = Field(
+        pattern=r"^(?:[A-Z]{3}|requests|tokens|input-tokens|output-tokens|credits|percent)$"
+    )
+    remaining: float = Field(allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def validate_unit(self) -> Self:
+        """Keep throughput counters separate from money and subscription percentages."""
+        if self.kind == "rate":
+            if (
+                self.unit not in ("requests", "tokens", "input-tokens", "output-tokens")
+                or self.remaining < 0
+                or not self.remaining.is_integer()
+            ):
+                raise ValueError("Expected a non-negative integer rate limit")
+        elif self.kind == "plan":
+            if (
+                self.remaining < 0
+                or self.unit not in ("credits", "percent", "requests", "tokens")
+                or (self.unit == "percent" and self.remaining > 100)
+            ):
+                raise ValueError("Invalid plan allowance")
+        elif not self.unit.isupper():
+            raise ValueError("Expected an account currency")
+        return self
+
+    def expired(self, now: float) -> bool:
+        """Expire counters promptly even if a provider omits the reset time."""
+        lifetime = 60 if self.kind == "rate" else 300
+        return (
+            self.resets_at is not None and now >= self.resets_at
+        ) or now - self.observed_at >= lifetime
+
+
+type QuotaReading = SubscriptionWindow | QuotaAmount
+
+
+def latest_subscription_windows[Reading: QuotaReading](
+    observations: Iterable[Reading],
+) -> tuple[Reading, ...]:
+    """Keep one reading per provider, pool and unit across roles and subworkflows."""
+    latest: dict[tuple[str, str, int, str], Reading] = {}
+    for window in observations:
+        if isinstance(window, SubscriptionWindow):
+            key = (window.source, window.limit_id, window.window_minutes, "")
+        else:
+            key = (window.source, window.limit_id, 0, f"{window.kind}.{window.unit}")
+        prior = latest.get(key)
+        if prior is None or window.observed_at >= prior.observed_at:
+            latest[key] = window
+    return tuple(latest[key] for key in sorted(latest))
+
+
 @dataclass(frozen=True)
 class MemberUsage:
     """Aggregated token usage and USD cost for one `(workgroup, agent, harness)` runtime record."""
@@ -204,10 +323,39 @@ class MemberUsage:
     models: tuple[str, ...]
     usage: TokenUsage
     by_model: dict[str, TokenUsage] = field(default_factory=dict)
+    subscription_windows: tuple[QuotaReading, ...] = ()
+
+    @staticmethod
+    def reconcile(live: MemberUsage | None, saved: MemberUsage | None) -> MemberUsage | None:
+        """Choose monotonic token totals and latest quota readings independently."""
+        if live is None:
+            return saved
+        if saved is not None and live.usage.total_tokens < saved.usage.total_tokens:
+            return saved.merge_observations(live)
+        return live.with_saved_observations(saved)
+
+    def with_saved_observations(self, saved: MemberUsage | None) -> MemberUsage:
+        """Prefer current pricing unless the transcript contains only quota observations."""
+        if saved is not None and self.usage.total_tokens == 0 and self.usage.cost_usd == 0:
+            return saved.merge_observations(self)
+        return self.merge_observations(saved)
+
+    def merge_observations(self, other: MemberUsage | None) -> MemberUsage:
+        """Preserve recent quota readings even when the richer token history is older."""
+        if other is None or not other.subscription_windows:
+            return self
+        windows = latest_subscription_windows(
+            (*other.subscription_windows, *self.subscription_windows)
+        )
+        return (
+            self
+            if windows == self.subscription_windows
+            else replace(self, subscription_windows=windows)
+        )
 
     def to_dict(self) -> dict[str, object]:
         """Serialize member usage for `runtime/usage.json`."""
-        return {
+        payload: dict[str, object] = {
             "workgroup": self.workgroup,
             "agent": self.agent,
             "role": self.role,
@@ -216,6 +364,12 @@ class MemberUsage:
             "usage": self.usage.to_dict(),
             "by_model": {model: usage.to_dict() for model, usage in self.by_model.items()},
         }
+
+        if self.subscription_windows:
+            payload["subscription_windows"] = [
+                window.model_dump() for window in self.subscription_windows
+            ]
+        return payload
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, object]) -> MemberUsage:
@@ -236,6 +390,22 @@ class MemberUsage:
             role=str(raw.get("role") or ""),
             harness=harness,
             models=models,
+            subscription_windows=tuple(
+                window
+                for window in QuotaObservation.read_saved(raw.get("subscription_windows"))
+                if window.harness == harness
+                and (
+                    (
+                        isinstance(window, SubscriptionWindow)
+                        and window.source in ("codex.rate_limits", "pi.codex_headers")
+                    )
+                    or (
+                        isinstance(window, QuotaAmount)
+                        and window.source == "pi.rate_headers"
+                        and window.kind == "rate"
+                    )
+                )
+            ),
             usage=usage,
             by_model=parse_usage_map(raw.get("by_model")),
         )
@@ -297,7 +467,7 @@ class MemberAccumulator:
             self.model_order.append(label)
         self.by_model[label] = self.by_model[label].add(call_usage)
 
-    def build(self) -> MemberUsage:
+    def build(self, *, subscription_windows: tuple[QuotaReading, ...] = ()) -> MemberUsage:
         """Finalize accumulated calls into a `MemberUsage`."""
         total = TokenUsage()
         for usage in self.by_model.values():
@@ -308,6 +478,7 @@ class MemberAccumulator:
             role=self.role,
             harness=self.harness,
             models=tuple(self.model_order),
+            subscription_windows=subscription_windows,
             usage=total,
             by_model=dict(self.by_model),
         )

@@ -958,7 +958,9 @@ class TaskPoolWorkflow(BaseWorkflow):
                         existing_m.usage.turns,
                         existing_m.usage.cost_usd,
                     ):
-                        merged_members[mkey] = member
+                        merged_members[mkey] = member.merge_observations(existing_m)
+                    else:
+                        merged_members[mkey] = existing_m.merge_observations(member)
                 self.cached_member_usages = merged_members
 
                 def monotonic_max_usage(left: TokenUsage, right: TokenUsage) -> TokenUsage:

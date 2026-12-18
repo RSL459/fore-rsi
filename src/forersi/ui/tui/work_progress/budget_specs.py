@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import re
 import sys
-from collections.abc import Sequence
+import time
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, cast
 
 from forersi.agent_runtimes import canonical_harness_name
@@ -17,6 +19,10 @@ from forersi.agent_runtimes.account_profiles import (
     auto_snapshot_current_profile,
     inspect_local_harness_account,
 )
+from forersi.agent_runtimes.quota_monitor import visible_windows
+from forersi.agent_runtimes.quota_pools import quota_pools
+from forersi.agent_runtimes.usage import SessionUsageSummary
+from forersi.agent_runtimes.usage_store import QuotaAmount, QuotaReading, SubscriptionWindow
 from forersi.config import AgentHarness, ReasoningEffort
 from forersi.workflow_runtimes.agent_scheduler import AgentAllocation
 from forersi.workflow_runtimes.exploration_pool import format_seconds
@@ -37,6 +43,7 @@ __all__ = [
     "count_active_role_slots",
     "format_allocation_spec",
     "format_duration_input",
+    "format_subscription_quota",
     "format_token_input",
     "mask_email_short",
     "parse_duration_input",
@@ -552,6 +559,112 @@ def mask_email_short(email: str) -> str:
     keep_length = max(8, 33 - len(domain_part) - 2)
     prefix = local_part[:keep_length] + "…" if len(local_part) > keep_length else local_part
     return f"{prefix}@{domain_part}"
+
+
+def format_subscription_quota(
+    summary: SessionUsageSummary,
+    *,
+    is_zh: bool,
+    accounts: tuple[QuotaReading, ...] = (),
+    statuses: Mapping[str, str] | None = None,
+    owners: Mapping[str, str] | None = None,
+) -> str:
+    """Show session observations separately from the current login and task spending caps."""
+    now = time.time()
+    lines = []
+    for harness, status in sorted((statuses or {}).items()):
+        if status == "checking":
+            label = "正在查询当前账号…" if is_zh else "checking current account…"
+        else:
+            label = "当前账号余量未知" if is_zh else "current account quota unknown"
+        lines.append(f"{harness.replace('.', '/', 1)}  {label}")
+    windows = visible_windows(summary.subscription_windows, accounts)
+    for group in quota_pools(windows, owners or {}):
+        window = group.reading
+        source = window.harness
+        pool = source if window.limit_id == source else f"{source}/{window.limit_id}"
+        if len(group.routes) > 1:
+            native, pi = group.routes
+            title = "Codex" if native == "codex" else "Claude Code"
+            paths = f"{title} + Pi/{pi.removeprefix('pi.')}"
+            if group.scope:
+                paths += f" ({group.scope.title()})"
+            pool = f"共享额度池 · {paths}" if is_zh else f"Shared pool · {paths}"
+        elif window.source.startswith("pi.") and window.source.endswith(".account"):
+            provider = window.source[3:-8]
+            pool = (
+                f"pi/{provider}"
+                if window.limit_id == provider
+                else f"pi/{provider}/{window.limit_id}"
+            )
+        if isinstance(window, SubscriptionWindow):
+            minutes = window.window_minutes
+            if minutes % 1440 == 0:
+                duration = f"{minutes // 1440}d"
+            elif minutes % 60 == 0:
+                duration = f"{minutes // 60}h"
+            else:
+                duration = f"{minutes}m"
+        else:
+            duration = {
+                "balance": "账户余额" if is_zh else "balance",
+                "organization": "组织余额" if is_zh else "organization balance",
+                "key": "密钥上限" if is_zh else "key allowance",
+                "rate": "速率限制" if is_zh else "rate limit",
+                "plan": "套餐" if is_zh else "plan",
+            }[window.kind]
+        if source == "antigravity":
+            family = window.limit_id.rsplit("-", 1)[0]
+            label = {"3p": "Claude/GPT", "gemini": "Gemini"}.get(family, window.limit_id)
+            pool = f"{source}/{label}"
+        observed = datetime.fromtimestamp(window.observed_at).strftime("%m-%d %H:%M")
+        if window.expired(now):
+            balance = "已过期，余量未知" if is_zh else "expired, quota unknown"
+        else:
+            if isinstance(window, QuotaAmount) and window.unit != "percent":
+                unit = window.unit
+                if is_zh:
+                    unit = {
+                        "requests": "次请求",
+                        "input-tokens": "输入 Token",
+                        "output-tokens": "输出 Token",
+                        "tokens": "Token",
+                        "credits": "点数",
+                    }.get(unit, unit)
+                label = f"{window.remaining:,.8f}".rstrip("0").rstrip(".")
+                if 0 < abs(window.remaining) < 0.00000001:
+                    label = f"{window.remaining:g}"
+                amount = f"{label} {unit}"
+            else:
+                percent = (
+                    window.remaining_percent
+                    if isinstance(window, SubscriptionWindow)
+                    else window.remaining
+                )
+                amount = f"{round(percent, 2):g}%"
+                if 0 < percent < 0.01:
+                    amount = "<0.01%"
+                elif 99.99 < percent < 100:
+                    amount = ">99.99%"
+            balance = f"剩余 {amount}" if is_zh else f"{amount} left"
+        if window.resets_at is not None:
+            reset = datetime.fromtimestamp(window.resets_at).strftime("%m-%d %H:%M")
+            reset_label = f"{reset} 重置" if is_zh else f"reset {reset}"
+        elif isinstance(window, QuotaAmount) and window.kind in ("balance", "organization", "key"):
+            reset_label = ""
+        else:
+            reset_label = "重置时间未知" if is_zh else "reset unknown"
+        if len(group.routes) > 1:
+            origin = "Pi" if source == "pi" else title
+            stamp = f"{origin} 查询于 {observed}" if is_zh else f"{origin} checked {observed}"
+        elif window.source.endswith(".account"):
+            stamp = f"当前账号查询于 {observed}" if is_zh else f"current account checked {observed}"
+        else:
+            stamp = f"会话记录于 {observed}" if is_zh else f"session observed {observed}"
+        lines.append(
+            "    ".join(filter(None, (f"{pool}  {duration} {balance}", reset_label, stamp)))
+        )
+    return "\n".join(lines)
 
 
 def format_signed_in_badge(

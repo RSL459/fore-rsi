@@ -27,6 +27,7 @@ from textual.dom import DOMNode
 from textual.screen import ModalScreen
 from textual.widgets import Button, Static, Tab, Tabs
 
+from forersi.agent_runtimes.quota_monitor import QuotaMonitor
 from forersi.agent_runtimes.usage import (
     SessionUsageSummary,
     collect_session_usage,
@@ -351,6 +352,7 @@ class WorkProgressApp(App[str | None], inherit_bindings=False):
         self.console.push_theme(MARKDOWN_CONSOLE_THEME)
         self.session_directory = session_directory.resolve()
         self.root_session_directory = self.session_directory
+        self.quota_monitor = QuotaMonitor(include_pi=True)
         self.view_stack: list[tuple[Path, str | None]] = []
         self.root_inner_sessions: tuple[InnerSessionSummary, ...] = ()
         self.inner_stats_cache: ChildSessionStatsCache = {}
@@ -522,6 +524,7 @@ class WorkProgressApp(App[str | None], inherit_bindings=False):
 
     async def on_mount(self) -> None:
         """Load the initial session snapshot, focus the graph, and start state/language timers."""
+        self.quota_monitor.start(self.root_session_directory)
         self.graph = self.query_one(ExplorationGraph)
         self.team_graph = self.query_one(AgentTeamGraph)
         self.charts_view = self.query_one(ProgressChartsView)
@@ -748,6 +751,7 @@ class WorkProgressApp(App[str | None], inherit_bindings=False):
     async def on_unmount(self) -> None:
         """Clear Kitty chart overlays and close the read-only SQLite change generator."""
         self.refresh_pending = False
+        await self.quota_monitor.close()
         force_hide = inside_forersi_pane()
         if hasattr(self, "charts_view"):
             self.charts_view.hide_overlay(force=force_hide)
@@ -995,6 +999,17 @@ class WorkProgressApp(App[str | None], inherit_bindings=False):
             if workflow is not None and workflow.get("stop_reason")
             else None
         )
+        # A manual quota refresh may finish after Textual tears down the last screen.
+        if not self.screen_stack:
+            return
+        if isinstance(self.screen, BudgetHarnessModal) and self.screen.is_mounted:
+            modal = self.screen
+            if (
+                modal.session_directory == self.session_directory
+                and usage is not self.usage_summary
+            ):
+                modal.usage_summary = usage
+            modal.refresh_subscription_quota()
         clock_changed = round(usage.active_seconds or 0.0) != round(
             self.usage_summary.active_seconds or 0.0
         )
@@ -1859,11 +1874,31 @@ class WorkProgressApp(App[str | None], inherit_bindings=False):
             output_dir=self.root_session_directory.parent,
             language=self.language,
             usage_summary=target_usage,
+            quota_monitor=self.quota_monitor,
             workflow_state=target_state,
             pause_diag=target_diag,
             quota_notices=target_notices,
         )
         self.push_screen(modal, self.on_budget_modal_closed)
+
+    @on(Button.Pressed, "#btn-refresh-auth")
+    async def refresh_budget_accounts(self) -> None:
+        """Refresh accounts and quota in the budget panel even while the session is paused."""
+        modal = self.screen
+        if not isinstance(modal, BudgetHarnessModal):
+            return
+        self.quota_monitor.refresh()
+        modal.refresh_subscription_quota()
+        if modal.session_directory == self.session_directory:
+            self.live_usage_synced = False
+            await self.refresh_items()
+        else:
+            modal.usage_summary = await asyncio.to_thread(
+                collect_session_usage, modal.session_directory
+            )
+        if self.screen_stack and modal is self.screen and modal.is_mounted:
+            modal.refresh_subscription_quota()
+            await modal.refresh_account_statuses()
 
     async def on_budget_modal_closed(self, outcome: BudgetModalOutcome | None) -> None:
         """Refresh budgets immediately after saving and optionally resume, switch session, or notify login."""

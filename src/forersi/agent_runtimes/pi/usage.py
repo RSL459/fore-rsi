@@ -6,15 +6,21 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from contextlib import suppress
+from datetime import datetime
 from pathlib import Path
 
+from forersi.agent_runtimes.codex.usage import codex_subscription_windows
 from forersi.agent_runtimes.pricing import ModelPricing, int_field
 from forersi.agent_runtimes.usage_store import (
     MemberAccumulator,
     MemberUsage,
+    QuotaAmount,
+    QuotaReading,
     decode_member_entry,
     infer_role_name,
     iter_jsonl_dicts,
+    latest_subscription_windows,
     lookup_cached_member,
     stat_sig,
     store_cached_member,
@@ -90,8 +96,12 @@ def collect_single_pi_member(
 
     acc = MemberAccumulator(workgroup, agent, role, "pi")
     by_id: dict[tuple[str, str], dict[str, object]] = {}
+    observations: list[QuotaReading] = []
     for transcript in transcripts:
         for idx, record in enumerate(iter_jsonl_dicts(transcript, slim_pi_record)):
+            if isinstance(windows := record.get("subscription_windows"), tuple):
+                observations.extend(windows)
+                continue
             entry_id = str(record.get("id") or f"line-{idx}")
             msg = record.get("message")
             if (
@@ -129,8 +139,14 @@ def collect_single_pi_member(
             provider_cost_usd=raw_cost,
             pricing_overrides=pricing_overrides,
         )
-    built = acc.build()
-    kept = built if (built.usage.total_tokens > 0 or built.usage.cost_usd > 0.0) else None
+    built = acc.build(subscription_windows=latest_subscription_windows(observations))
+    kept = (
+        built
+        if (
+            built.usage.total_tokens > 0 or built.usage.cost_usd > 0.0 or built.subscription_windows
+        )
+        else None
+    )
     store_cached_member(cache_key, kept)
     return kept
 
@@ -172,7 +188,17 @@ def resolve_pi_transcripts(member_dir: Path) -> tuple[Path, ...]:
 
 
 def slim_pi_record(parsed: dict[str, object]) -> dict[str, object] | None:
-    """Retain only entry `id` and assistant `message` usage metadata from one Pi JSONL row."""
+    """Retain only assistant usage and allowlisted Pi quota metadata from one JSONL row."""
+    if parsed.get("type") == "custom" and parsed.get("customType") == "forersi-rate-limits":
+        return {"subscription_windows": pi_rate_counters(parsed)}
+    if parsed.get("type") == "custom" and parsed.get("customType") == "forersi-quota":
+        return {
+            "subscription_windows": tuple(
+                codex_subscription_windows(
+                    parsed.get("data"), parsed.get("timestamp"), source="pi.codex_headers"
+                )
+            )
+        }
     slim: dict[str, object] = {}
     if "id" in parsed:
         slim["id"] = parsed["id"]
@@ -182,3 +208,39 @@ def slim_pi_record(parsed: dict[str, object]) -> dict[str, object] | None:
         if slim_msg:
             slim["message"] = slim_msg
     return slim if slim else None
+
+
+def pi_rate_counters(entry: dict[str, object]) -> tuple[QuotaAmount, ...]:
+    """Read numeric response counters scoped to the responding Pi provider and model."""
+    data = entry.get("data")
+    stamp = entry.get("timestamp")
+    if not isinstance(data, dict) or not isinstance(stamp, str):
+        return ()
+    try:
+        observed = datetime.fromisoformat(stamp)
+        if observed.tzinfo is None:
+            return ()
+        observed_at = observed.timestamp()
+    except (ValueError, OSError, OverflowError):
+        return ()
+    provider, model, counters = data.get("provider"), data.get("model"), data.get("counters")
+    if not isinstance(provider, str) or not provider or not isinstance(counters, dict):
+        return ()
+    pool = f"{provider}.{model}" if isinstance(model, str) and model else provider
+    result = []
+    for unit, row in counters.items():
+        if not isinstance(row, dict):
+            continue
+        with suppress(ValueError):
+            result.append(
+                QuotaAmount(
+                    source="pi.rate_headers",
+                    limit_id=pool,
+                    kind="rate",
+                    unit=unit,
+                    remaining=row.get("remaining"),
+                    resets_at=row.get("resets_at"),
+                    observed_at=observed_at,
+                )
+            )
+    return tuple(result)

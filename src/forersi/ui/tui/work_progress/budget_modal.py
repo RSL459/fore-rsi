@@ -22,7 +22,7 @@ from rich.text import Text
 from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding, BindingType
-from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.containers import Horizontal, ItemGrid, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Label, Static
 
@@ -38,6 +38,7 @@ from forersi.agent_runtimes.account_profiles import (
     save_current_account_profile,
 )
 from forersi.agent_runtimes.installation import find_installed_cli
+from forersi.agent_runtimes.quota_monitor import QuotaMonitor
 from forersi.agent_runtimes.usage import (
     SessionUsageSummary,
     TokenUsage,
@@ -75,6 +76,7 @@ from .budget_specs import (
     count_active_role_slots,
     format_allocation_spec,
     format_duration_input,
+    format_subscription_quota,
     format_token_input,
     mask_email_short,
     parse_duration_input,
@@ -116,6 +118,44 @@ class BudgetModalOutcome:
     message: str = ""
     target_session_dir: Path | None = None
     switch_session_dir: Path | None = None
+
+
+class SavedProfileButton(Button):
+    """Keep the selected profile independent of Textual identifiers and label markup."""
+
+    def __init__(self, profile: SavedAccountProfile) -> None:
+        super().__init__(Text(f"⇄ {mask_email_short(profile.label)}"), classes="quick-btn")
+        self.profile = profile
+
+
+class SavedProfileRow(Horizontal):
+    """Update saved account choices without replacing unsaved form inputs."""
+
+    def __init__(self, harness: str, *, is_zh: bool) -> None:
+        super().__init__(id=f"profiles-{harness}", classes="profile-row")
+        self.harness = harness
+        self.is_zh = is_zh
+        self.profiles = list_account_profiles(harness)
+
+    def compose(self) -> ComposeResult:
+        """Display up to four alternative accounts, wrapping on narrow terminals."""
+        inactive = [profile for profile in self.profiles if not profile.is_active]
+        self.display = bool(inactive)
+        if inactive:
+            yield Static(
+                Text("已存订阅：" if self.is_zh else "Saved:", style="dim"),
+                classes="account-provider",
+            )
+            with ItemGrid(min_column_width=40):
+                for profile in inactive[:4]:
+                    yield SavedProfileButton(profile)
+
+    async def reload_profiles(self) -> None:
+        """Rebuild only this row when the active account or available choices change."""
+        profiles = await asyncio.to_thread(list_account_profiles, self.harness)
+        if profiles != self.profiles:
+            self.profiles = profiles
+            await self.recompose()
 
 
 class BudgetHarnessModal(ModalScreen[BudgetModalOutcome | None]):
@@ -186,10 +226,8 @@ class BudgetHarnessModal(ModalScreen[BudgetModalOutcome | None]):
         align-vertical: middle;
     }
     .profile-row {
-        height: 1;
+        height: auto;
         margin-bottom: 1;
-        padding-left: 23;
-        align-vertical: middle;
     }
     .account-provider {
         width: 22;
@@ -409,6 +447,7 @@ class BudgetHarnessModal(ModalScreen[BudgetModalOutcome | None]):
         output_dir: Path,
         language: UiLanguage,
         usage_summary: SessionUsageSummary,
+        quota_monitor: QuotaMonitor,
         workflow_state: WorkflowState | None,
         pause_diag: PauseDiagnostic | None,
         quota_notices: tuple[QuotaNoticeSnapshot, ...] = (),
@@ -423,6 +462,7 @@ class BudgetHarnessModal(ModalScreen[BudgetModalOutcome | None]):
         self.output_dir = output_dir
         self.language = language
         self.usage_summary = usage_summary
+        self.quota_monitor = quota_monitor
         self.workflow_state = workflow_state
         self.pause_diag = pause_diag
         self.quota_notices = quota_notices
@@ -452,10 +492,6 @@ class BudgetHarnessModal(ModalScreen[BudgetModalOutcome | None]):
                 paused_on_quota=(harness_key in paused_harnesses),
             )
             for harness_key in ALL_HARNESS_KEYS
-        }
-        self.saved_profiles: dict[str, tuple[SavedAccountProfile, ...]] = {
-            harness_key: list_account_profiles(harness_key)
-            for harness_key in FILE_PROFILE_HARNESSES
         }
 
     def current_paused_quota_harnesses(self) -> set[str]:
@@ -503,6 +539,27 @@ class BudgetHarnessModal(ModalScreen[BudgetModalOutcome | None]):
                 style="dim",
             )
         return status_text
+
+    def subscription_quota_text(self) -> Text:
+        """Keep session readings separate from the local account, which can change independently."""
+        quota = format_subscription_quota(
+            self.usage_summary,
+            is_zh=self.is_zh,
+            accounts=self.quota_monitor.windows,
+            statuses=self.quota_monitor.statuses,
+            owners=self.quota_monitor.owners,
+        )
+        if not quota:
+            return Text("服务商额度未知" if self.is_zh else "Provider quota unknown", style="dim")
+        title = "服务商额度" if self.is_zh else "Provider quota"
+        return Text(f"{title}\n{quota}")
+
+    def refresh_subscription_quota(self) -> None:
+        """Expire old readings on the existing session clock, including while paused."""
+        label = self.query_one("#subscription-quota", Static)
+        quota = self.subscription_quota_text()
+        if label.content != quota:
+            label.update(quota)
 
     def caps_toggle_label(self) -> str:
         """Return the localized label for the collapsible per-backend cap section toggle."""
@@ -631,17 +688,10 @@ class BudgetHarnessModal(ModalScreen[BudgetModalOutcome | None]):
                         yield logout_button
                         yield logout_spacer
 
-                    profiles = self.saved_profiles.get(harness_key, ())
-                    inactive_profiles = [profile for profile in profiles if not profile.is_active]
-                    if inactive_profiles:
-                        with Horizontal(classes="profile-row"):
-                            yield Static(Text("已存订阅：" if is_zh else "Saved:", style="dim"))
-                            for profile in inactive_profiles[:4]:
-                                yield Button(
-                                    f"⇄ {mask_email_short(profile.label)}",
-                                    id=f"btn-useprof-{harness_key}--{profile.profile_id}",
-                                    classes="quick-btn",
-                                )
+                    if harness_key in FILE_PROFILE_HARNESSES:
+                        yield SavedProfileRow(harness_key, is_zh=is_zh)
+
+                yield Static(self.subscription_quota_text(), id="subscription-quota")
 
                 if submission is not None:
                     caps_box = Vertical(id="per-backend-caps-box")
@@ -890,9 +940,6 @@ class BudgetHarnessModal(ModalScreen[BudgetModalOutcome | None]):
                     )
                 )
             return
-        if button_id == "btn-refresh-auth":
-            self.refresh_account_statuses()
-            return
         if button_id == "btn-toggle-backend-caps":
             self.caps_expanded = not self.caps_expanded
             self.query_one("#per-backend-caps-box", Vertical).display = self.caps_expanded
@@ -904,39 +951,31 @@ class BudgetHarnessModal(ModalScreen[BudgetModalOutcome | None]):
         if button_id.startswith("btn-saveprof-"):
             harness_key = button_id.removeprefix("btn-saveprof-")
             saved_profile = await asyncio.to_thread(save_current_account_profile, harness_key)
-            self.saved_profiles[harness_key] = await asyncio.to_thread(
-                list_account_profiles,
-                harness_key,
-            )
+            await self.query_one(f"#profiles-{harness_key}", SavedProfileRow).reload_profiles()
             if saved_profile is not None:
                 notice_text = (
                     f"已保存 {saved_profile.label} 订阅快照"
                     if self.is_zh
                     else f"Saved profile {saved_profile.label}"
                 )
-                self.app.notify(notice_text, timeout=4.0)
+                self.app.notify(notice_text, timeout=4.0, markup=False)
             return
-        if button_id.startswith("btn-useprof-"):
-            remainder = button_id.removeprefix("btn-useprof-")
-            harness_key, _, profile_id = remainder.partition("--")
-            if harness_key and profile_id:
-                activated = await asyncio.to_thread(
-                    activate_account_profile,
-                    harness_key,
-                    profile_id,
+        if isinstance(event.button, SavedProfileButton):
+            profile = event.button.profile
+            harness_key = profile.harness
+            activated = await asyncio.to_thread(
+                activate_account_profile, harness_key, profile.profile_id
+            )
+            if activated:
+                self.quota_monitor.refresh(harness_key)
+                self.refresh_subscription_quota()
+                await self.refresh_account_statuses()
+                notice_text = (
+                    f"已切换 {display_harness_badge(harness_key)} 订阅账号 ({profile.label})"
+                    if self.is_zh
+                    else f"Switched {display_harness_badge(harness_key)} account to {profile.label}"
                 )
-                if activated:
-                    self.saved_profiles[harness_key] = await asyncio.to_thread(
-                        list_account_profiles,
-                        harness_key,
-                    )
-                    self.refresh_account_statuses()
-                    notice_text = (
-                        f"已切换 {display_harness_badge(harness_key)} 订阅账号 ({profile_id})"
-                        if self.is_zh
-                        else f"Switched {display_harness_badge(harness_key)} account to {profile_id}"
-                    )
-                    self.app.notify(notice_text, timeout=4.0)
+                self.app.notify(notice_text, timeout=4.0, markup=False)
             return
         if button_id.startswith("btn-login-"):
             harness_key = button_id.removeprefix("btn-login-")
@@ -1124,7 +1163,7 @@ class BudgetHarnessModal(ModalScreen[BudgetModalOutcome | None]):
                 input_widget.value = f"agy/gemini-4-neon@high x {total_slots}"
             self.query_one(f"#role-count-{role_index}", Static).update(str(total_slots))
 
-    def refresh_account_statuses(self) -> None:
+    async def refresh_account_statuses(self) -> None:
         """Re-probe local CLI auth status in place without closing the modal."""
         is_zh = self.is_zh
         paused_harnesses = self.current_paused_quota_harnesses()
@@ -1156,6 +1195,8 @@ class BudgetHarnessModal(ModalScreen[BudgetModalOutcome | None]):
                 self.query_one(
                     f"#btn-saveprof-{harness_key}", Button
                 ).display = account_status.signed_in
+        for row in self.query(SavedProfileRow):
+            await row.reload_profiles()
 
     async def logout_harness(self, harness_key: str) -> None:
         """Sign out local OAuth/session credentials for `harness_key` and refresh the modal row."""
@@ -1230,7 +1271,9 @@ class BudgetHarnessModal(ModalScreen[BudgetModalOutcome | None]):
                 (state_directory / AUTH_PROBE_CACHE_FILENAME).unlink(missing_ok=True)
 
         await asyncio.to_thread(run_logout_io)
-        self.refresh_account_statuses()
+        self.quota_monitor.refresh(normalized_harness)
+        self.refresh_subscription_quota()
+        await self.refresh_account_statuses()
 
     async def launch_harness_login(self, harness_key: str) -> None:
         """Open and focus an interactive sign-in / account-switch terminal pane for `harness_key`."""

@@ -6,17 +6,22 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from contextlib import suppress
+from datetime import datetime
 from pathlib import Path
+
+from pydantic import ValidationError
 
 from forersi.agent_runtimes.pricing import ModelPricing, int_field
 from forersi.agent_runtimes.usage_store import (
     MemberAccumulator,
     MemberUsage,
+    SubscriptionWindow,
     decode_member_entry,
     infer_role_name,
     iter_jsonl_dicts,
+    latest_subscription_windows,
     lookup_cached_member,
     merge_codex_rollout_files,
     stat_sig,
@@ -163,6 +168,7 @@ def collect_single_codex_member(
         return cached_member
 
     accumulator = MemberAccumulator(workgroup, agent, role, "codex")
+    observations: list[SubscriptionWindow] = []
     parent_model: str | None = None
     parent_seen_events: set[tuple[str, int]] = set()
     for rollout in rollouts:
@@ -189,6 +195,8 @@ def collect_single_codex_member(
                     if is_parent:
                         parent_model = current_model
             elif rec_type == "event_msg" and payload.get("type") == "token_count":
+                if isinstance(windows := record.get("subscription_windows"), tuple):
+                    observations.extend(windows)
                 info = payload.get("info")
                 if not isinstance(info, dict) or not isinstance(
                     total_usage := info.get("total_token_usage"), dict
@@ -230,8 +238,8 @@ def collect_single_codex_member(
                     output_tokens=delta_output,
                     pricing_overrides=pricing_overrides,
                 )
-    built = accumulator.build()
-    kept = built if built.usage.total_tokens > 0 else None
+    built = accumulator.build(subscription_windows=latest_subscription_windows(observations))
+    kept = built if built.usage.total_tokens > 0 or built.subscription_windows else None
     store_cached_member(cache_key, kept)
     return kept
 
@@ -321,7 +329,42 @@ def slim_codex_record(parsed: dict[str, object]) -> dict[str, object] | None:
             "type": rec_type,
             "payload": {"type": "token_count", "info": payload.get("info")},
         }
+        if limits := payload.get("rate_limits"):
+            slim["subscription_windows"] = tuple(
+                codex_subscription_windows(limits, parsed.get("timestamp"))
+            )
         if "timestamp" in parsed:
             slim["timestamp"] = parsed["timestamp"]
         return slim
     return None
+
+
+def codex_subscription_windows(
+    limits: object, timestamp: object, *, source: str = "codex.rate_limits"
+) -> Iterator[SubscriptionWindow]:
+    """Extract only rolling limits from a timestamped Codex event, even without a token delta."""
+    if not isinstance(limits, dict) or not isinstance(timestamp, str):
+        return
+    try:
+        observed = datetime.fromisoformat(timestamp)
+        if observed.tzinfo is None:
+            return
+        observed_at = observed.timestamp()
+    except (ValueError, OverflowError, OSError):
+        return
+    for key in ("primary", "secondary"):
+        window = limits.get(key)
+        if not isinstance(window, dict):
+            continue
+        used = window.get("used_percent")
+        if type(used) not in (float, int) or not 0 <= used <= 100:
+            continue
+        with suppress(ValidationError):
+            yield SubscriptionWindow(
+                source=source,
+                limit_id=limits.get("limit_id") or "codex",
+                window_minutes=window.get("window_minutes"),
+                remaining_percent=100 - used,
+                observed_at=observed_at,
+                resets_at=window.get("resets_at"),
+            )

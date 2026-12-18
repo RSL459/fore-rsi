@@ -46,6 +46,7 @@ __all__ = [
     "read_json_dict",
     "read_pi_provider_summary",
     "save_current_account_profile",
+    "token_claims",
 ]
 
 AUTH_PROBE_CACHE_FILENAME = "auth_probe_cache.json"
@@ -481,20 +482,23 @@ def read_codex_account_email(auth_data: Mapping[str, object]) -> str:
     tokens = auth_data.get("tokens")
     if not isinstance(tokens, Mapping):
         return ""
-    id_token = str(tokens.get("id_token") or "").strip()
-    token_parts = id_token.split(".")
-    if len(token_parts) < 2:
-        return ""
-    padded_payload = token_parts[1] + ("=" * (-len(token_parts[1]) % 4))
+    email = token_claims(tokens.get("id_token")).get("email")
+    return email.strip() if isinstance(email, str) and "@" in email else ""
+
+
+def token_claims(token: object) -> dict[str, object]:
+    """Read local JWT metadata for display and correlation only, never for authorization."""
+    if not isinstance(token, str):
+        return {}
+    parts = token.strip().split(".")
+    if len(parts) < 2:
+        return {}
+    payload = parts[1] + ("=" * (-len(parts[1]) % 4))
     try:
-        claims = json.loads(base64.urlsafe_b64decode(padded_payload).decode("utf-8"))
-    except (ValueError, UnicodeError):
-        return ""
-    if isinstance(claims, Mapping):
-        email = str(claims.get("email") or "").strip()
-        if "@" in email:
-            return email
-    return ""
+        claims = json.loads(base64.urlsafe_b64decode(payload).decode("utf-8"))
+    except (ValueError, UnicodeError, RecursionError):
+        return {}
+    return claims if isinstance(claims, dict) else {}
 
 
 def read_pi_provider_summary(home: Path | None = None) -> str:
@@ -536,11 +540,11 @@ def has_local_pi_credentials(
 
 def read_json_dict(path: Path) -> dict[str, object]:
     """Read `path` as a JSON object, returning `{}` when absent or malformed."""
-    if not path.is_file():
-        return {}
     try:
+        if not path.is_file():
+            return {}
         parsed = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError):
+    except (OSError, ValueError, RecursionError):
         return {}
     return parsed if isinstance(parsed, dict) else {}
 

@@ -9,7 +9,7 @@ import os
 from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import asynccontextmanager, suppress
 from hashlib import sha256
-from importlib.metadata import version
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from secrets import token_urlsafe
 from typing import Any, Literal
@@ -29,6 +29,12 @@ __all__ = [
     "CodexAppServer",
     "CodexAppServerError",
 ]
+
+
+try:
+    CLIENT_VERSION = version("forersi")
+except PackageNotFoundError:
+    CLIENT_VERSION = "0+source"
 
 
 class CodexAppServerError(RuntimeError):
@@ -179,7 +185,7 @@ class CodexAppServer:
                         "clientInfo": {
                             "name": "forersi",
                             "title": "ForeRSI",
-                            "version": version("forersi"),
+                            "version": CLIENT_VERSION,
                         },
                         "capabilities": {"experimentalApi": True},
                     },

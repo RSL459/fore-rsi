@@ -820,7 +820,6 @@ ZH_TRANSLATIONS: dict[str, str] = {
     "By harness & budget": "按后端统计",
     "Cap": "分项上限",
     "Unlimited": "不限",
-    "Healthy": "正常",
     "Quota out": "额度用尽",
     "Cap reached": "已达上限",
     "Partial quota": "部分模型限流",

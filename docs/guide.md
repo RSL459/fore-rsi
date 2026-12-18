@@ -136,6 +136,29 @@ Explorers choose candidate directions automatically, but you can inject a specif
 
 The Coordinator queues that direction for the next available Explorer in the `explorers` pool without changing overall role quotas.
 
+### Check subscription quota
+
+Press `b` to open Accounts, Models & Budgets, or select Models & budgets in Cost & usage. The budget panel shows the provider pool, period, amount left, reset time if available, and the source and local time of each reading. Roles using the same pool share a single reading per period.
+
+On startup, local sessions check signed-in accounts through the Codex app server (`account/rateLimits/read`) and Antigravity (`agy usage --json`). Antigravity can report separate Gemini and Claude/GPT pools. For Claude Code 2.1.273 or later, ForeRSI tries the built-in `/usage` when the CLI and subscription support a structured usage report. Viewers share results for up to five minutes. Select Refresh to check again and reread the session logs. Switching a saved account clears the previous account’s reading. SSH mirrors skip local account queries.
+
+A “Shared pool” row lists both ways to use a subscription. ForeRSI matches Codex with Pi/openai-codex by workspace and user, and Claude Code with Pi/anthropic by organization and account. When Claude Code is signed in, Pi can also request its Anthropic OAuth profile for this check. Only hashed identifiers are kept in the local quota cache. For each matching scope and period, the row shows the latest reading and its source. Missing identity, conflicting reset times or session history alone leave the readings separate. This display does not change task budgets or scheduling.
+
+Pi queries the services configured in its active profile. Each service refreshes independently. The following readings depend on the login type, permissions and response fields.
+
+| Pi provider | What ForeRSI can show |
+|---|---|
+| Radius, Vercel AI Gateway | Organization funds available to the service |
+| OpenRouter | Remaining key allowance, or the account credit balance if the key has access |
+| DeepSeek, Moonshot AI, Xiaomi MiMo | Account balances in the reported currency or regional billing currency |
+| Kimi Code, OpenCode Go, Z.AI, MiniMax, Xiaomi Token Plan | Percentage left by window or model, or remaining plan credits |
+| OpenAI Codex, Anthropic, Google AI Ultra | Plan windows from a valid Pi OAuth login when the service exposes them |
+| GitHub Copilot | Finite quota percentages with a configured Copilot GitHub token, excluding enterprise hosts |
+
+ForeRSI uses Pi’s `auth.json` in `PI_CODING_AGENT_DIR` or `~/.pi/agent` and provider-specific API key variables. It skips command-based secrets, entries overridden in `models.json` and expired OAuth tokens. For Moonshot, choose the default Pi provider (`moonshotai` or `moonshotai-cn`) when using the shared `MOONSHOT_API_KEY`. The query stays in that region. If an endpoint changes or rejects access, the account quota remains unknown.
+
+Session timestamps identify older Codex and Pi observations, which can belong to a different login. Pi also reads recognized OpenAI-compatible and Anthropic request and token headers from normal responses, including those of custom providers. These short-term counters expire after at most one minute. They measure throughput. Only the local viewer queries Pi accounts. Monitored sessions receive Pi readings from their own transcripts. Account balances, subscription percentages and rate limits stay separate and never change task budgets, concurrency or automatic recovery.
+
 ### Set or revise time, token, or cost budgets and stop conditions
 
 You can bound the entire task by wall-clock duration, cumulative token volume, estimated USD spend, evidence-based criteria, or any combination (whichever limit is reached first stops the run cleanly):

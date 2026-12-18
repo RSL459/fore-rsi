@@ -15,6 +15,7 @@ from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -50,9 +51,11 @@ from forersi.agent_runtimes.pricing import (
 from forersi.agent_runtimes.usage_store import (
     MEMBER_USAGE_CACHE,
     MemberUsage,
+    QuotaReading,
     TokenUsage,
     encode_member_stem,
     infer_role_name,
+    latest_subscription_windows,
     parse_usage_map,
     sort_usage_map,
 )
@@ -104,11 +107,19 @@ class SessionUsageSummary:
     experiment_seconds: int = 0
     experiment_unit_seconds: int = 0
 
+    @cached_property
+    def subscription_windows(self) -> tuple[QuotaReading, ...]:
+        """Return the session's latest reported limits, without adding shared percentages."""
+        return latest_subscription_windows(
+            window for member in self.members for window in member.subscription_windows
+        )
+
     @property
     def is_empty(self) -> bool:
         """Return whether neither LLM token usage nor runtime/experiment telemetry has been recorded."""
         return (
             self.total.total_tokens == 0
+            and not self.subscription_windows
             and not self.active_seconds
             and self.experiment_seconds == 0
         )
@@ -251,16 +262,15 @@ def collect_session_usage(
             live_members[(member.workgroup, member.agent, member.harness)] = member
 
     # Stage 2: Merge live records with any persisted `runtime/usage.json` fallback entries.
-    merged_members: list[MemberUsage] = []
+    merged_members: dict[tuple[str, str, str], MemberUsage] = {}
     for key in sorted(saved_members.keys() | live_members.keys()):
         live, prior = live_members.get(key), saved_members.get(key)
-        chosen = (
-            live
-            if live is not None
-            and (prior is None or live.usage.total_tokens >= prior.usage.total_tokens)
-            else prior
-        )
-        if chosen is None or (chosen.usage.total_tokens <= 0 and chosen.usage.cost_usd <= 0.0):
+        chosen = MemberUsage.reconcile(live, prior)
+        if chosen is None or (
+            chosen.usage.total_tokens <= 0
+            and chosen.usage.cost_usd <= 0.0
+            and not chosen.subscription_windows
+        ):
             continue
         if (
             role_lookup
@@ -268,7 +278,7 @@ def collect_session_usage(
             and (resolved_role := infer_role_name(chosen.agent, role_lookup)) != chosen.role
         ):
             chosen = replace(chosen, role=resolved_role)
-        merged_members.append(chosen)
+        merged_members[key] = chosen
 
     # Stage 3: Fold nested subworkflow transcripts (`<session>/subworkflows/<name>/`) and node spend.
     resolved_active = read_active_elapsed_seconds(session_dir, active_seconds, saved)
@@ -303,7 +313,6 @@ def collect_session_usage(
         or subworkflows_record_path(session_dir).is_file()
     )
     if has_subworkflows:
-        existing_member_keys = {(m.workgroup, m.agent, m.harness) for m in merged_members}
         for binding in discover_session_subworkflows(session_dir):
             if binding.directory == session_dir or not binding.directory.is_dir():
                 continue
@@ -313,19 +322,12 @@ def collect_session_usage(
             )
             exp_seconds += sub_summary.experiment_seconds
             exp_unit_seconds += sub_summary.experiment_unit_seconds
-            for sub_member in sub_summary.members:
-                prefixed_wg = f"{binding.name}/{sub_member.workgroup}"
-                sub_key = (prefixed_wg, sub_member.agent, sub_member.harness)
-                if sub_key in existing_member_keys:
-                    merged_members = [
-                        replace(sub_member, workgroup=prefixed_wg)
-                        if (m.workgroup, m.agent, m.harness) == sub_key
-                        else m
-                        for m in merged_members
-                    ]
-                else:
-                    existing_member_keys.add(sub_key)
-                    merged_members.append(replace(sub_member, workgroup=prefixed_wg))
+            for member in sub_summary.members:
+                child = replace(member, workgroup=f"{binding.name}/{member.workgroup}")
+                child_key = (child.workgroup, child.agent, child.harness)
+                merged_members[child_key] = child.with_saved_observations(
+                    merged_members.get(child_key)
+                )
             if binding.node_id and (
                 sub_summary.total.total_tokens > 0 or sub_summary.total.cost_usd > 0.0
             ):
@@ -343,7 +345,7 @@ def collect_session_usage(
 
     # Stage 4: Aggregate totals by role and model, and resolve runtime/experiment durations.
     return build_session_usage_summary(
-        merged_members,
+        list(merged_members.values()),
         by_node=resolved_by_node,
         member_watermarks=resolved_watermarks,
         active_seconds=resolved_active,
@@ -454,7 +456,9 @@ def build_session_usage_summary(
             normalized_candidate.usage.total_tokens,
             normalized_candidate.usage.cost_usd,
         ) >= (prior.usage.total_tokens, prior.usage.cost_usd):
-            deduped_by_key[key] = normalized_candidate
+            deduped_by_key[key] = normalized_candidate.merge_observations(prior)
+        else:
+            deduped_by_key[key] = prior.merge_observations(normalized_candidate)
     ordered_members = sorted(
         deduped_by_key.values(), key=lambda m: (m.workgroup, m.agent, m.harness)
     )
