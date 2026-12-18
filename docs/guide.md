@@ -140,7 +140,7 @@ The Coordinator queues that direction for the next available Explorer in the `ex
 
 Press `b` to open Accounts, Models & Budgets. Under each supported account, the panel shows the remaining percentage or balance, the time checked and any reported reset time. All times are local. A missing window means the provider did not report it. Readings are separate for each harness and do not change task budgets or scheduling.
 
-Opening the panel checks every installed, signed-in harness, including accounts you have not assigned to a role. You can check balances before starting or resuming a local task. Viewers share a private cache for up to five minutes. Select Refresh to query again, or switch a saved profile to refresh that account. Completed sessions, SSH mirrors and copies with a mismatched host or path skip local queries. ForeRSI does not poll in the background or save account quota in session usage.
+Opening the panel checks every installed, signed-in harness, including accounts you have not assigned to a role. You can check balances before starting or resuming a local task. Viewers share a private cache for up to five minutes. Select Refresh to query again, or switch a saved profile to refresh that account. A completed child still shows quota while its local root session is active or resumable. Completed root sessions, SSH mirrors and relocated copies skip local queries. ForeRSI does not poll in the background or save account quota in session usage.
 
 - Codex uses `account/rateLimits/read` through the local app server. Antigravity (`agy usage --json`) can report separate Gemini and Claude/GPT windows.
 - Claude Code 2.1.273 or later can report `/usage` for supported subscriptions. ForeRSI skips custom launchers, gateways and cloud backends.

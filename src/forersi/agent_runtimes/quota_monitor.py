@@ -22,6 +22,7 @@ from loguru import logger
 from pydantic import BaseModel, Field
 
 from forersi.agent_runtimes.account_profiles import account_key, find_pi_cli, read_json_dict
+from forersi.agent_runtimes.antigravity.auth_gate import agy_probe_environment
 from forersi.agent_runtimes.ephemeral import run_headless_cli
 from forersi.agent_runtimes.installation import find_installed_cli
 from forersi.agent_runtimes.pi.quota import pi_balance_keys, query_pi_balances
@@ -57,6 +58,7 @@ async def refresh_account(
     directory: Path,
     harness: str,
     *,
+    root_session_directory: Path | None = None,
     requested: float = 0,
     on_checking: Callable[[], None] | None = None,
 ) -> AccountQuota | None:
@@ -66,7 +68,7 @@ async def refresh_account(
         verify session and login --> reuse private cache or wait for writer
             --> recheck after locking --> query --> discard results if the login changed
     """
-    if not await asyncio.to_thread(local_session, directory):
+    if not await asyncio.to_thread(local_session, directory, root_session_directory):
         return None
     key, credentials = await asyncio.to_thread(quota_login, harness)
     if not key:
@@ -76,40 +78,50 @@ async def refresh_account(
         return cached
     if on_checking:
         on_checking()
-    with await asyncio.to_thread(open_account_lock, path) as handle:
+    handle = await asyncio.to_thread(open_account_lock, path)
+    locked = False
+    try:
         waited = False
         async with asyncio.timeout(QUERY_TIMEOUT + 10):
-            while not await asyncio.to_thread(try_lock_file_nonblocking, handle):
+            while not (locked := await asyncio.to_thread(try_lock_file_nonblocking, handle)):
                 waited = True
                 await asyncio.sleep(0.1)
+        if waited and key != (await asyncio.to_thread(quota_login, harness))[0]:
+            return None
+        if cached := await asyncio.to_thread(read_snapshot, path, key, requested):
+            return cached
         try:
-            if waited and key != (await asyncio.to_thread(quota_login, harness))[0]:
-                return None
-            if cached := await asyncio.to_thread(read_snapshot, path, key, requested):
-                return cached
-            try:
-                if harness == "pi":
-                    readings = [
-                        QuotaReading(pool=label, remaining=amount, unit=unit)
-                        for label, amount, unit in await query_pi_balances(credentials)
-                    ]
-                else:
-                    readings = await query_account_windows(harness)
-            except Exception as error:
-                logger.debug("Quota query for {} failed ({})", harness, type(error).__name__)
-                readings = []
-            if key != (await asyncio.to_thread(quota_login, harness))[0]:
-                return None
-            now = time()
-            result = AccountQuota(
-                account=key,
-                checked=now,
-                readings=[row for row in readings if row.resets_at is None or row.resets_at > now],
-            )
-            await asyncio.to_thread(write_private_text, path, result.model_dump_json())
-            return result
-        finally:
-            await asyncio.to_thread(unlock_file, handle)
+            if harness == "pi":
+                readings = [
+                    QuotaReading(pool=label, remaining=amount, unit=unit)
+                    for label, amount, unit in await query_pi_balances(credentials)
+                ]
+            else:
+                readings = await query_account_windows(harness)
+        except Exception as error:
+            logger.debug("Quota query for {} failed ({})", harness, type(error).__name__)
+            readings = []
+        if key != (await asyncio.to_thread(quota_login, harness))[0]:
+            return None
+        now = time()
+        result = AccountQuota(
+            account=key,
+            checked=now,
+            readings=[row for row in readings if row.resets_at is None or row.resets_at > now],
+        )
+        await asyncio.to_thread(write_private_text, path, result.model_dump_json())
+        return result
+    finally:
+        await asyncio.to_thread(close_account_lock, handle, locked)
+
+
+def close_account_lock(handle: BinaryIO, locked: bool) -> None:
+    """Release the writer lock and close the file even after cancellation or timeout."""
+    try:
+        if locked:
+            unlock_file(handle)
+    finally:
+        handle.close()
 
 
 def quota_login(harness: str) -> tuple[str, dict[str, str]]:
@@ -143,14 +155,22 @@ def read_snapshot(path: Path, key: str, requested: float) -> AccountQuota | None
     return None
 
 
-def local_session(directory: Path) -> bool:
-    """Keep host credentials out of mirrors, completed runs and relocated copies."""
+def local_session(directory: Path, root_session_directory: Path | None = None) -> bool:
+    """Use the enclosing run's state while keeping both views local to this host."""
     directory = directory.resolve()
-    if directory.is_relative_to((user_state_dir() / "remote_sessions").resolve()):
+    root = root_session_directory.resolve() if root_session_directory else directory
+    if root == directory and directory.parent.name == WorkflowConfig.SUBWORKFLOWS_DIR_NAME:
+        root = directory.parent.parent
+    record = read_json_dict(
+        root / WorkflowConfig.RUNTIME_DIR_NAME / WorkflowConfig.SESSION_RECORD_NAME
+    )
+    if record.get("state") not in ("running", "stopped", "failed", "interrupted"):
         return False
-    runtime = directory / WorkflowConfig.RUNTIME_DIR_NAME
-    record = read_json_dict(runtime / WorkflowConfig.SESSION_RECORD_NAME)
-    return record.get("state") in ("running", "stopped", "failed", "interrupted") and owns_native_harness_storage(directory)
+    mirrors = (user_state_dir() / "remote_sessions").resolve()
+    return all(
+        not path.is_relative_to(mirrors) and owns_native_harness_storage(path)
+        for path in {root, directory}
+    )
 
 
 async def query_account_windows(harness: str) -> list[QuotaReading]:
@@ -220,6 +240,7 @@ async def query_account_windows(harness: str) -> list[QuotaReading]:
         [str(executable), *arguments],
         cwd=Path.home(),
         stdin_text=None,
+        env=agy_probe_environment(os.environ) if harness == "antigravity" else None,
         timeout_seconds=QUERY_TIMEOUT,
     )
     if timed_out or code:

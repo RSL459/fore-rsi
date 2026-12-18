@@ -110,10 +110,14 @@ def inspect_local_harness_account(
     state_directory = user_state_dir()
 
     if normalized_harness == "antigravity":
-        executable = find_installed_cli(
-            "agy",
-            resolved_home / ".local" / "bin" / ("agy.cmd" if os.name == "nt" else "agy"),
+        from forersi.agent_runtimes.antigravity.runtime import AntigravityAgentRuntime
+
+        installed = (
+            AntigravityAgentRuntime.default_installed_path()
+            if home is None
+            else home / ".local" / "bin" / ("agy.cmd" if os.name == "nt" else "agy")
         )
+        executable = find_installed_cli("agy", installed)
         agy_email = read_agy_account_email(resolved_home)
         agy_stamp = read_json_dict(state_directory / "agy_headless_auth.json")
         probe_cache = read_json_dict(state_directory / AUTH_PROBE_CACHE_FILENAME)
@@ -145,9 +149,14 @@ def inspect_local_harness_account(
         )
 
     if normalized_harness == "codex":
-        executable = find_installed_cli(
-            "codex",
-            resolved_home / ".local" / "bin" / ("codex.exe" if os.name == "nt" else "codex"),
+        from forersi.agent_runtimes.codex.runtime import CodexAgentRuntime
+
+        executable = (
+            CodexAgentRuntime.find_executable()
+            if home is None or os.environ.get("CODEX_INSTALL_DIR")
+            else find_installed_cli(
+                "codex", home / ".local" / "bin" / ("codex.exe" if os.name == "nt" else "codex")
+            )
         )
         codex_home = Path(os.environ.get("CODEX_HOME") or (resolved_home / ".codex")).expanduser()
         auth_data = read_json_dict(codex_home / "auth.json")
@@ -581,8 +590,11 @@ def read_codex_account_email(auth_data: Mapping[str, object]) -> str:
 
 def find_pi_cli(home: Path) -> Path | None:
     """Check for Pi without reading its credential files."""
+    credentials = active_credential_file("pi", home=home)
+    if credentials is None:
+        return None
     return find_installed_cli(
-        "pi", home / ".pi" / "agent" / "bin" / ("pi.cmd" if os.name == "nt" else "pi")
+        "pi", credentials.parent / "bin" / ("pi.cmd" if os.name == "nt" else "pi")
     )
 
 

@@ -549,7 +549,11 @@ class BudgetHarnessModal(ModalScreen[BudgetModalOutcome | None]):
 
         try:
             quota = await refresh_account(
-                self.session_directory, harness, requested=requested, on_checking=checking
+                self.session_directory,
+                harness,
+                root_session_directory=self.root_session_directory,
+                requested=requested,
+                on_checking=checking,
             )
             if quota is None:
                 label.display = False
@@ -1218,11 +1222,10 @@ class BudgetHarnessModal(ModalScreen[BudgetModalOutcome | None]):
                     with suppress(OSError):
                         credential_path.unlink(missing_ok=True)
             elif normalized_harness == "codex":
+                from forersi.agent_runtimes.codex.runtime import CodexAgentRuntime
+
                 auto_snapshot_current_profile("codex", home=home)
-                executable = find_installed_cli(
-                    "codex",
-                    home / ".local" / "bin" / ("codex.exe" if os.name == "nt" else "codex"),
-                )
+                executable = CodexAgentRuntime.find_executable()
                 if executable is not None:
                     with suppress(OSError, subprocess.SubprocessError):
                         subprocess.run(

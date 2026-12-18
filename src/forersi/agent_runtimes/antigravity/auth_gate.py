@@ -44,6 +44,7 @@ __all__ = [
     "AGY_AUTH_WAIT_TIMEOUT_SECONDS",
     "AGY_HEADLESS_AUTH_LOCK_FILENAME",
     "AGY_HEADLESS_AUTH_STATE_FILENAME",
+    "agy_probe_environment",
     "ensure_agy_headless_auth",
     "has_fresh_agy_auth_stamp",
     "has_unauthenticated_agy_auth_stamp",
@@ -199,20 +200,24 @@ def is_agy_models_table_output(returncode: int, stdout: str, stderr: str) -> boo
     return False
 
 
+def agy_probe_environment(environment: Mapping[str, str]) -> dict[str, str]:
+    """Keep inherited IDE servers and workflow hooks out of standalone account queries."""
+    return {
+        key: value
+        for key, value in environment.items()
+        if not key.startswith(("ANTIGRAVITY_", "FORERSI_AGY_"))
+    }
+
+
 async def probe_agy_account_status(
     executable: Path,
     environment: Mapping[str, str],
 ) -> Literal["ok", "unauthenticated", "timeout"]:
     """Run `agy models` non-interactively and distinguish sign-in status from RPC timeouts."""
-    clean_env = {
-        key: value
-        for key, value in environment.items()
-        if not key.startswith("ANTIGRAVITY_") and not key.startswith("FORERSI_AGY_")
-    }
     try:
         returncode, stdout, stderr = await run_auth_probe(
             [str(executable), "models"],
-            environment=clean_env,
+            environment=agy_probe_environment(environment),
             timeout_seconds=AGY_AUTH_PROBE_TIMEOUT_SECONDS,
         )
     except TimeoutError:

@@ -15839,7 +15839,7 @@ async def verify_directory_workflow_and_live_switching() -> None:
 
 async def verify_budget_account_quota() -> None:
     """Exercise native reports, the budget panel's private cache and concurrent viewers."""
-    from forersi.agent_runtimes.account_profiles import account_key
+    from forersi.agent_runtimes.account_profiles import account_key, inspect_local_harness_account
     from forersi.agent_runtimes.pi.quota import parse_balances, pi_balance_keys
     from forersi.agent_runtimes.quota_monitor import (
         AccountQuota,
@@ -15860,6 +15860,7 @@ async def verify_budget_account_quota() -> None:
             name: os.environ.get(name)
             for name in (
                 "CODEX_HOME",
+                "CODEX_INSTALL_DIR",
                 "XDG_STATE_HOME",
                 "PATH",
                 "PI_CODING_AGENT_DIR",
@@ -15873,8 +15874,10 @@ async def verify_budget_account_quota() -> None:
         try:
             # Keep CLI discovery deterministic without starting a live provider process.
             os.environ["PATH"] = str(home)
-            executable = home / ("codex.exe" if os.name == "nt" else "codex")
-            executable.touch(mode=0o755)
+            install = home / "codex-bin"
+            install.mkdir()
+            os.environ["CODEX_INSTALL_DIR"] = str(install)
+            (install / ("codex.exe" if os.name == "nt" else "codex")).touch(mode=0o755)
             write_private_text(
                 home / "auth.json", json.dumps({"tokens": {"access_token": "test-login"}})
             )
@@ -15928,6 +15931,17 @@ async def verify_budget_account_quota() -> None:
                 write_private_text(record, json.dumps({**session, "state": state}))
                 if await refresh_account(home, "codex") != fresh:
                     raise AssertionError(f"Missing quota before resuming a {state} session.")
+            child = home / "subworkflows" / "child"
+            child_record = child / "runtime" / "workflow.json"
+            child_session = {**session, "state": "completed", "session_name": child.name}
+            write_private_text(child_record, json.dumps(child_session))
+            if await refresh_account(child, "codex", root_session_directory=home) != fresh:
+                raise AssertionError("An active local root lost its quota in a completed child.")
+            write_private_text(
+                child_record, json.dumps({**child_session, "remote_ssh_target": "test"})
+            )
+            if await refresh_account(child, "codex", root_session_directory=home) is not None:
+                raise AssertionError("A mirrored child displayed local account quota.")
             write_private_text(record, json.dumps({**session, "state": "completed"}))
             if await refresh_account(home, "codex") is not None:
                 raise AssertionError("An archived session displayed the local account.")
@@ -15940,6 +15954,10 @@ async def verify_budget_account_quota() -> None:
             os.environ.pop("MOONSHOT_BASE_URL", None)
             if pi_balance_keys().get("deepseek") != "ambient":
                 raise AssertionError("A fresh Pi profile ignored the environment key.")
+            (profile / "bin").mkdir(parents=True)
+            (profile / "bin" / ("pi.cmd" if os.name == "nt" else "pi")).touch(mode=0o755)
+            if not inspect_local_harness_account("pi").cli_installed:
+                raise AssertionError("Pi was not discovered in the active profile's bin directory.")
             write_private_text(
                 profile / "auth.json",
                 json.dumps(
