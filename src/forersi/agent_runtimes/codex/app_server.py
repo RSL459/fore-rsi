@@ -331,7 +331,7 @@ class CodexAppServer:
         if mode == "queue":
             await self.request("thread/queue/add", parameters)
         else:
-            if mode == "steer" and len(self.pending_inputs) <= 1:
+            if mode == "steer" and not any(self.pending_inputs.values()):
                 raise RuntimeError("Codex member has no active workflow turn to steer.")
             response = await self.request("turn/start", parameters)
             # Guard against fast turns where `read_messages` already observed `turn/completed`.

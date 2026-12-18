@@ -2528,6 +2528,25 @@ async def verify_worker_dispatch() -> None:
             await pane.open_conversation()
             try:
                 assert await pane.is_healthy()
+                # A queued workflow prompt behind an operator turn has no turn ID to steer.
+                socket = await peers.get()
+                sending = asyncio.create_task(pane.send_message("queued"))
+                request = json.loads(await socket.recv())
+                assert request["method"] == "thread/queue/add"
+                await socket.send(json.dumps({"id": request["id"], "result": {}}))
+                await sending
+                (error,) = await asyncio.gather(
+                    pane.send_message("revision", mode="steer"), return_exceptions=True
+                )
+                assert isinstance(error, RuntimeError) and "no active workflow turn" in str(error)
+                client = request["params"]["clientUserMessageId"]
+                item = {"type": "userMessage", "clientId": client}
+                started = {"threadId": "worker", "turnId": "queued", "item": item}
+                await socket.send(json.dumps({"method": "item/started", "params": started}))
+                completed = {"threadId": "worker", "turn": {"id": "queued", "status": "completed"}}
+                await socket.send(json.dumps({"method": "turn/completed", "params": completed}))
+                await pane.wait_for_settle()
+
                 (error,) = await asyncio.gather(pane.send_message("idle"), return_exceptions=True)
                 assert isinstance(error, CodexAppServerError) and "timed out" in str(error)
                 assert not await pane.is_healthy()
