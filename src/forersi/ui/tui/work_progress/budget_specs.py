@@ -576,7 +576,11 @@ def format_account_quota(quota: AccountQuota, *, is_zh: bool) -> str:
                 duration = f"{minutes // 60}小时" if is_zh else f"{minutes // 60}h"
             else:
                 duration = f"{minutes}分钟" if is_zh else f"{minutes}m"
-        amount = f"{row.remaining:g}%" if row.unit == "%" else f"{row.remaining:g} {row.unit}"
+        if row.unit == "%":
+            amount = f"{row.remaining:g}%"
+        else:
+            balance_text = f"{row.remaining:,.8f}".rstrip("0").rstrip(".")
+            amount = f"{balance_text} {row.unit}"
         balance = f"剩余 {amount}" if is_zh else f"{amount} left"
         reset = ""
         if row.resets_at:

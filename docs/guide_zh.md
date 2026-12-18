@@ -136,11 +136,11 @@ Coordinator 会把这条方向排进待探索队列，由下一名空闲的 Expl
 
 按 `b` 打开「账号、模型与预算」。各账号下方会显示剩余百分比或余额、查询时间和服务商返回的重置时间，均为本地时间。服务商未返回的周期不会显示。各后端独立展示余量，不改变任务预算或调度策略。
 
-打开面板时只查询所选本地会话使用的后端。多个窗口共用本机私有缓存，最长五分钟。点击「刷新状态」可重新查询，切换已保存的账号会刷新对应后端。已完成的会话、SSH 镜像和主机或路径与记录不符的副本会跳过本机查询。系统不会在后台轮询，也不会把账号余量写入会话用量记录。
+打开面板时会查询所有已安装且已登录的后端，包括尚未分配给角色的账号。启动或恢复本地任务前也可以查看余量。多个窗口共用本机私有缓存，最长五分钟。点击「刷新状态」可重新查询，切换已保存的账号会刷新对应后端。已完成的会话、SSH 镜像和主机或路径与记录不符的副本会跳过本机查询。系统不会在后台轮询，也不会把账号余量写入会话用量记录。
 
 - Codex 通过本机应用服务器的 `account/rateLimits/read` 查询。Antigravity 通过 `agy usage --json` 查询，可分别显示 Gemini 和 Claude/GPT 的额度。
 - Claude Code 2.1.273 及以上版本在订阅支持时通过 `/usage` 查询。使用自定义启动程序、网关或云后端时跳过查询。
-- Pi 通过公开接口查询 [DeepSeek](https://api-docs.deepseek.com/api/get-user-balance/)、[OpenRouter](https://openrouter.ai/docs/api/reference/limits) 和 Moonshot（[国际站](https://platform.moonshot.ai/docs/api/balance)、[国内站](https://platform.moonshot.cn/docs/api/balance)）。`openrouter/key` 表示密钥剩余额度。密钥未设上限时，若有权限则显示账户余额。使用 `MOONSHOT_API_KEY` 时，请将 Pi 默认服务商设为 `moonshotai` 或 `moonshotai-cn` 以指定区域。Pi 跳过自定义路由、需要执行命令的密钥及 OAuth 令牌。
+- Pi 通过公开接口查询 [DeepSeek](https://api-docs.deepseek.com/api/get-user-balance/)、[OpenRouter](https://openrouter.ai/docs/api/reference/limits) 和 Moonshot（[国际站](https://platform.moonshot.ai/docs/api/balance)、[国内站](https://platform.moonshot.cn/docs/api/balance)）。`openrouter/key` 表示密钥剩余额度。密钥未设上限时，若有权限则显示账户余额。使用 `MOONSHOT_API_KEY` 时，如果只保存了一个 Moonshot 服务商，就使用该服务商的区域。其他情况下，请将 Pi 默认服务商设为 `moonshotai` 或 `moonshotai-cn` 来指定区域。Pi 跳过自定义路由、需要执行命令的密钥及 OAuth 令牌。
 
 ### 设置时间、Token、金额预算与停止条件
 

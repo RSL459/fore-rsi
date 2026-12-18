@@ -9,12 +9,11 @@ import asyncio
 import json
 import math
 import os
-from pathlib import Path
 from typing import Any, Literal
 
 import httpx2
 
-from forersi.agent_runtimes.account_profiles import active_credential_file
+from forersi.agent_runtimes.account_profiles import active_credential_file, profile_config
 
 __all__ = ["parse_balances", "pi_balance_keys", "query_pi_balances"]
 
@@ -32,7 +31,7 @@ ENDPOINTS = {
 def pi_balance_keys() -> dict[str, str]:
     """Resolve API keys once per profile, without running commands or guessing a region."""
     path = active_credential_file("pi")
-    if not path or not path.parent.is_dir():
+    if path is None:
         return {}
     credentials = profile_config(path)
     models = profile_config(path.with_name("models.json"))
@@ -41,7 +40,11 @@ def pi_balance_keys() -> dict[str, str]:
     overrides = models.get("providers", {})
     if not isinstance(overrides, dict):
         return {}
-    default = (profile_config(path.with_name("settings.json")) or {}).get("defaultProvider")
+    # The same environment variable serves two regions. Never try both hosts.
+    moonshot = credentials.keys() & {"moonshotai", "moonshotai-cn"}
+    region = (profile_config(path.with_name("settings.json")) or {}).get("defaultProvider")
+    if len(moonshot) == 1:
+        region = next(iter(moonshot))
     keys = {}
     for provider, (_, env) in ENDPOINTS.items():
         if provider in overrides or os.environ.get(env.removesuffix("_API_KEY") + "_BASE_URL"):
@@ -52,14 +55,8 @@ def pi_balance_keys() -> dict[str, str]:
         ):
             continue
         key = entry.get("key") if entry else None
-        if not entry or key in ("$" + env, "${" + env + "}"):
-            if env == "MOONSHOT_API_KEY" and (
-                provider != default
-                or (
-                    not entry
-                    and any(name in credentials for name in ("moonshotai", "moonshotai-cn"))
-                )
-            ):
+        if key is None or key in ("$" + env, "${" + env + "}"):
+            if env == "MOONSHOT_API_KEY" and provider != region:
                 continue
             saved = entry.get("env") if entry else None
             key = (saved.get(env) if isinstance(saved, dict) else None) or os.environ.get(env)
@@ -150,14 +147,3 @@ async def fetch_json(client: httpx2.AsyncClient, url: str) -> dict[str, Any]:
                 return {}
         payload = json.loads(data)
         return payload if isinstance(payload, dict) else {}
-
-
-def profile_config(path: Path) -> dict[str, Any] | None:
-    """Only an absent Pi file permits defaults. Unreadable overrides disable active queries."""
-    try:
-        profile = json.loads(path.read_text(encoding="utf-8-sig"))
-    except FileNotFoundError:
-        return None if path.is_symlink() else {}
-    except (OSError, ValueError, RecursionError):
-        return None
-    return profile if isinstance(profile, dict) else None

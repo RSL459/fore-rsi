@@ -23,6 +23,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
+from typing import Any
 
 from forersi.agent_runtimes.installation import find_installed_cli
 from forersi.config import user_state_dir
@@ -39,10 +40,13 @@ __all__ = [
     "activate_account_profile",
     "active_credential_file",
     "auto_snapshot_current_profile",
+    "claude_account_path",
     "delete_account_profile",
+    "find_pi_cli",
     "has_local_pi_credentials",
     "inspect_local_harness_account",
     "list_account_profiles",
+    "profile_config",
     "read_agy_account_email",
     "read_codex_account_email",
     "read_json_dict",
@@ -180,10 +184,7 @@ def inspect_local_harness_account(
             identity=email_address,
         )
 
-    executable = find_installed_cli(
-        "pi",
-        resolved_home / ".pi" / "agent" / "bin" / ("pi.cmd" if os.name == "nt" else "pi"),
-    )
+    executable = find_pi_cli(resolved_home)
     cli_installed = executable is not None
     has_credentials = has_local_pi_credentials({}, home=resolved_home)
     providers_summary = read_pi_provider_summary(resolved_home)
@@ -472,15 +473,60 @@ def read_agy_account_email(home: Path) -> str:
     return ""
 
 
+def claude_account_path(home: Path) -> Path:
+    """Keep reads and sign-out on the same profile, including Claude's default home file."""
+    override = os.environ.get("CLAUDE_CONFIG_DIR")
+    if override:
+        profile = Path(override).expanduser()
+        path = profile / ".claude.json"
+        if path.is_file() or profile.resolve() != (home / ".claude").resolve():
+            return path
+    return home / ".claude.json"
+
+
 def read_claude_oauth_account(home: Path | None = None) -> dict[str, object]:
     """Read the OAuth account from the active Claude Code profile."""
-    directory = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home or Path.home()).expanduser()
-    account = read_json_dict(directory / ".claude.json").get("oauthAccount")
+    account = read_json_dict(claude_account_path(home or Path.home())).get("oauthAccount")
     return account if isinstance(account, dict) else {}
+
+
+def claude_uses_gateway() -> bool:
+    """Avoid calling /usage through a launcher, API helper or cloud backend."""
+    profile = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").expanduser()
+    settings = profile_config(profile / "settings.json")
+    if settings is None or any(
+        settings.get(name) for name in ("apiKeyHelper", "awsAuthRefresh", "gcpAuthRefresh")
+    ):
+        return True
+    configured = settings.get("env", {})
+    if not isinstance(configured, dict):
+        return True
+    for env in (os.environ, configured):
+        for name in (
+            "FORERSI_CLAUDE_EXECUTABLE",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "ANTHROPIC_OAUTH_TOKEN",
+            "ANTHROPIC_AUTH_TOKEN",
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_BASE_URL",
+        ):
+            if str(env.get(name) or "").strip():
+                return True
+        for name in (
+            "CLAUDE_CODE_USE_BEDROCK",
+            "CLAUDE_CODE_USE_VERTEX",
+            "CLAUDE_CODE_USE_FOUNDRY",
+        ):
+            if str(env.get(name) or "").strip().lower() not in ("", "0", "false", "no", "off"):
+                return True
+    return False
 
 
 def account_key(harness: str) -> str:
     """Invalidate cached observations when the native login or active account changes."""
+    snapshot = inspect_local_harness_account(harness)
+    if not snapshot.cli_installed or not snapshot.has_oauth:
+        return ""
     if harness == "codex":
         path = active_credential_file("codex")
         tokens = read_json_dict(path).get("tokens") if path else None
@@ -492,18 +538,7 @@ def account_key(harness: str) -> str:
             return ""
         identity = json.dumps([workspace, access])
     elif harness == "claude":
-        overrides = (
-            "FORERSI_CLAUDE_EXECUTABLE",
-            "CLAUDE_CODE_OAUTH_TOKEN",
-            "ANTHROPIC_OAUTH_TOKEN",
-            "ANTHROPIC_AUTH_TOKEN",
-            "ANTHROPIC_API_KEY",
-            "ANTHROPIC_BASE_URL",
-            "CLAUDE_CODE_USE_BEDROCK",
-            "CLAUDE_CODE_USE_VERTEX",
-            "CLAUDE_CODE_USE_FOUNDRY",
-        )
-        if any(name in os.environ for name in overrides):
+        if claude_uses_gateway():
             return ""
         account = read_claude_oauth_account()
         user = str(account.get("accountUuid") or account.get("emailAddress") or "").strip()
@@ -511,10 +546,7 @@ def account_key(harness: str) -> str:
             return ""
         identity = json.dumps([account.get("organizationUuid"), user])
     elif harness == "antigravity":
-        account = inspect_local_harness_account(harness)
-        if not account.has_oauth:
-            return ""
-        identity = account.identity.strip()
+        identity = snapshot.identity.strip()
         if not identity:
             # Some OAuth installations expose local state but never print an email.
             for path in agy_state_files(Path.home()):
@@ -545,6 +577,13 @@ def read_codex_account_email(auth_data: Mapping[str, object]) -> str:
         if "@" in email:
             return email
     return ""
+
+
+def find_pi_cli(home: Path) -> Path | None:
+    """Check for Pi without reading its credential files."""
+    return find_installed_cli(
+        "pi", home / ".pi" / "agent" / "bin" / ("pi.cmd" if os.name == "nt" else "pi")
+    )
 
 
 def read_pi_provider_summary(home: Path | None = None) -> str:
@@ -582,6 +621,17 @@ def has_local_pi_credentials(
         or (isinstance(value, dict) and any(bool(item) for item in value.values()))
         for value in parsed.values()
     )
+
+
+def profile_config(path: Path) -> dict[str, Any] | None:
+    """Only an absent profile file permits defaults. Unreadable overrides disable active queries."""
+    try:
+        profile = json.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return None if path.is_symlink() else {}
+    except (OSError, ValueError, RecursionError):
+        return None
+    return profile if isinstance(profile, dict) else None
 
 
 def read_json_dict(path: Path) -> dict[str, object]:

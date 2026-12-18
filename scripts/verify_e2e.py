@@ -15840,9 +15840,10 @@ async def verify_directory_workflow_and_live_switching() -> None:
 async def verify_budget_account_quota() -> None:
     """Exercise native reports, the budget panel's private cache and concurrent viewers."""
     from forersi.agent_runtimes.account_profiles import account_key
-    from forersi.agent_runtimes.pi.quota import parse_balances
+    from forersi.agent_runtimes.pi.quota import parse_balances, pi_balance_keys
     from forersi.agent_runtimes.quota_monitor import (
         AccountQuota,
+        QuotaReading,
         parse_account_windows,
         refresh_account,
     )
@@ -15855,9 +15856,25 @@ async def verify_budget_account_quota() -> None:
         record = home / "runtime" / "workflow.json"
         session = {"state": "running", "session_name": home.name, "working_directory": str(home)}
         write_private_text(record, json.dumps(session))
-        previous = {name: os.environ.get(name) for name in ("CODEX_HOME", "XDG_STATE_HOME")}
+        previous = {
+            name: os.environ.get(name)
+            for name in (
+                "CODEX_HOME",
+                "XDG_STATE_HOME",
+                "PATH",
+                "PI_CODING_AGENT_DIR",
+                "DEEPSEEK_API_KEY",
+                "MOONSHOT_API_KEY",
+                "DEEPSEEK_BASE_URL",
+                "MOONSHOT_BASE_URL",
+            )
+        }
         os.environ["CODEX_HOME"] = os.environ["XDG_STATE_HOME"] = str(home)
         try:
+            # Keep CLI discovery deterministic without starting a live provider process.
+            os.environ["PATH"] = str(home)
+            executable = home / ("codex.exe" if os.name == "nt" else "codex")
+            executable.touch(mode=0o755)
             write_private_text(
                 home / "auth.json", json.dumps({"tokens": {"access_token": "test-login"}})
             )
@@ -15907,9 +15924,38 @@ async def verify_budget_account_quota() -> None:
                     unlock_file(handle)
             if await asyncio.wait_for(refresh, 5) != fresh:
                 raise AssertionError("Manual refresh missed the other viewer's new result.")
+            for state in ("failed", "interrupted"):
+                write_private_text(record, json.dumps({**session, "state": state}))
+                if await refresh_account(home, "codex") != fresh:
+                    raise AssertionError(f"Missing quota before resuming a {state} session.")
             write_private_text(record, json.dumps({**session, "state": "completed"}))
             if await refresh_account(home, "codex") is not None:
                 raise AssertionError("An archived session displayed the local account.")
+
+            profile = home / "pi"
+            os.environ["PI_CODING_AGENT_DIR"] = str(profile)
+            os.environ["DEEPSEEK_API_KEY"] = "ambient"
+            os.environ["MOONSHOT_API_KEY"] = "regional"
+            os.environ.pop("DEEPSEEK_BASE_URL", None)
+            os.environ.pop("MOONSHOT_BASE_URL", None)
+            if pi_balance_keys().get("deepseek") != "ambient":
+                raise AssertionError("A fresh Pi profile ignored the environment key.")
+            write_private_text(
+                profile / "auth.json",
+                json.dumps(
+                    {
+                        "deepseek": {"type": "api_key", "env": {"DEEPSEEK_API_KEY": "saved"}},
+                        "moonshotai-cn": {"type": "api_key", "key": "$MOONSHOT_API_KEY"},
+                    }
+                ),
+            )
+            keys = pi_balance_keys()
+            if (
+                keys.get("deepseek") != "saved"
+                or keys.get("moonshotai-cn") != "regional"
+                or "moonshotai" in keys
+            ):
+                raise AssertionError("Pi chose the wrong credential or Moonshot region.")
         finally:
             for name, value in previous.items():
                 if value is None:
@@ -15929,10 +15975,22 @@ async def verify_budget_account_quota() -> None:
         "antigravity",
         {"status": "SUCCESS", "command": {"data": {"groups": [{"buckets": buckets}]}}},
     )
-    limits = [{"kind": "session", "percent": 90, "resets_at": "2099-01-01T10:00:00"}]
+    limits = [
+        {"kind": "session", "percent": 90, "resets_at": "2099-01-01T10:00:00"},
+        {"kind": "weekly_all", "percent": 101, "resets_at": 4102444800},
+    ]
     claude = parse_account_windows("claude", {"usage_report": {"rate_limits": {"limits": limits}}})
-    if [(row.remaining, row.resets_at) for row in agy + claude] != [(25, None), (10, None)]:
-        raise AssertionError("An ambiguous reset time must not hide the remaining percentage.")
+    if [(row.remaining, row.resets_at) for row in agy + claude] != [
+        (25, None),
+        (10, None),
+        (0, 4102444800),
+    ]:
+        raise AssertionError("Unexpected remaining percentage or reset time after overage.")
+    small = QuotaReading(pool="openrouter", remaining=100 - 99.9999512, unit="USD")
+    if "0.0000488 USD" not in format_account_quota(
+        initial.model_copy(update={"readings": [small]}), is_zh=False
+    ):
+        raise AssertionError("A small balance was rounded away or rendered in scientific notation.")
     balances = parse_balances(
         "deepseek", {"balance_infos": [{"total_balance": "2.17", "currency": "CNY"}]}
     )
@@ -23048,11 +23106,11 @@ async def verify_outputs_and_tui(session_dir: Path) -> None:
             try:
                 codex_auth.write_text('{"OPENAI_API_KEY": "sk-acct-one"}\n', encoding="utf-8")
                 p1 = save_current_account_profile(
-                    "codex", custom_label="a-b@example.org", home=big_home
+                    "codex", custom_label="a-long-profile-address@example.org", home=big_home
                 )
                 codex_auth.write_text('{"OPENAI_API_KEY": "sk-acct-two"}\n', encoding="utf-8")
                 p2 = save_current_account_profile(
-                    "codex", custom_label="a.b@example.org", home=big_home
+                    "codex", custom_label="a.long.profile.address@example.org", home=big_home
                 )
                 listed = list_account_profiles("codex", home=big_home)
                 if p1 is None or p2 is None or len(listed) != 2:

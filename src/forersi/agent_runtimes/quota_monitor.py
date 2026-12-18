@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 import re
 from collections.abc import Callable, Iterator
@@ -20,7 +21,7 @@ from typing import Any, BinaryIO, Literal
 from loguru import logger
 from pydantic import BaseModel, Field
 
-from forersi.agent_runtimes.account_profiles import account_key, read_json_dict
+from forersi.agent_runtimes.account_profiles import account_key, find_pi_cli, read_json_dict
 from forersi.agent_runtimes.ephemeral import run_headless_cli
 from forersi.agent_runtimes.installation import find_installed_cli
 from forersi.agent_runtimes.pi.quota import pi_balance_keys, query_pi_balances
@@ -115,6 +116,8 @@ def quota_login(harness: str) -> tuple[str, dict[str, str]]:
     """Only Pi needs API keys. Native CLIs handle their own authentication."""
     if harness != "pi":
         return account_key(harness), {}
+    if find_pi_cli(Path.home()) is None:
+        return "", {}
     keys = pi_balance_keys()
     return sha256(json.dumps(keys, sort_keys=True).encode()).hexdigest() if keys else "", keys
 
@@ -147,7 +150,7 @@ def local_session(directory: Path) -> bool:
         return False
     runtime = directory / WorkflowConfig.RUNTIME_DIR_NAME
     record = read_json_dict(runtime / WorkflowConfig.SESSION_RECORD_NAME)
-    return record.get("state") in ("running", "stopped") and owns_native_harness_storage(directory)
+    return record.get("state") in ("running", "stopped", "failed", "interrupted") and owns_native_harness_storage(directory)
 
 
 async def query_account_windows(harness: str) -> list[QuotaReading]:
@@ -244,7 +247,9 @@ def parse_account_windows(harness: str, payload: dict[str, Any]) -> list[QuotaRe
         if (
             isinstance(value, bool)
             or not isinstance(value, (float, int))
-            or not 0 <= value <= (1 if fraction else 100)
+            or not math.isfinite(value)
+            or value < 0
+            or (fraction and value > 1)
         ):
             return
         with suppress(ValueError):
@@ -252,7 +257,7 @@ def parse_account_windows(harness: str, payload: dict[str, Any]) -> list[QuotaRe
                 QuotaReading(
                     pool=pool,
                     minutes=minutes,
-                    remaining=value * 100 if fraction else 100 - value,
+                    remaining=value * 100 if fraction else max(0, 100 - value),
                     resets_at=reset_timestamp(reset),
                 )
             )
