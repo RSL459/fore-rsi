@@ -14,11 +14,9 @@ from forersi.agent_runtimes.pricing import ModelPricing, int_field
 from forersi.agent_runtimes.usage_store import (
     MemberAccumulator,
     MemberUsage,
-    SubscriptionWindow,
     decode_member_entry,
     infer_role_name,
     iter_jsonl_dicts,
-    latest_subscription_windows,
     lookup_cached_member,
     merge_codex_rollout_files,
     stat_sig,
@@ -165,7 +163,6 @@ def collect_single_codex_member(
         return cached_member
 
     accumulator = MemberAccumulator(workgroup, agent, role, "codex")
-    observations: list[SubscriptionWindow] = []
     parent_model: str | None = None
     parent_seen_events: set[tuple[str, int]] = set()
     for rollout in rollouts:
@@ -192,8 +189,6 @@ def collect_single_codex_member(
                     if is_parent:
                         parent_model = current_model
             elif rec_type == "event_msg" and payload.get("type") == "token_count":
-                if isinstance(windows := record.get("subscription_windows"), tuple):
-                    observations.extend(windows)
                 info = payload.get("info")
                 if not isinstance(info, dict) or not isinstance(
                     total_usage := info.get("total_token_usage"), dict
@@ -235,8 +230,8 @@ def collect_single_codex_member(
                     output_tokens=delta_output,
                     pricing_overrides=pricing_overrides,
                 )
-    built = accumulator.build(subscription_windows=latest_subscription_windows(observations))
-    kept = built if built.usage.total_tokens > 0 or built.subscription_windows else None
+    built = accumulator.build()
+    kept = built if built.usage.total_tokens > 0 else None
     store_cached_member(cache_key, kept)
     return kept
 
@@ -326,10 +321,6 @@ def slim_codex_record(parsed: dict[str, object]) -> dict[str, object] | None:
             "type": rec_type,
             "payload": {"type": "token_count", "info": payload.get("info")},
         }
-        if limits := payload.get("rate_limits"):
-            slim["subscription_windows"] = SubscriptionWindow.from_rate_limits(
-                "codex.rate_limits", limits, parsed.get("timestamp")
-            )
         if "timestamp" in parsed:
             slim["timestamp"] = parsed["timestamp"]
         return slim

@@ -6,22 +6,16 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from contextlib import suppress
 from pathlib import Path
 
 from forersi.agent_runtimes.pricing import ModelPricing, int_field
 from forersi.agent_runtimes.usage_store import (
     MemberAccumulator,
     MemberUsage,
-    QuotaAmount,
-    QuotaReading,
-    SubscriptionWindow,
     decode_member_entry,
     infer_role_name,
     iter_jsonl_dicts,
-    latest_subscription_windows,
     lookup_cached_member,
-    quota_event_time,
     stat_sig,
     store_cached_member,
 )
@@ -96,12 +90,8 @@ def collect_single_pi_member(
 
     acc = MemberAccumulator(workgroup, agent, role, "pi")
     by_id: dict[tuple[str, str], dict[str, object]] = {}
-    observations: list[QuotaReading] = []
     for transcript in transcripts:
         for idx, record in enumerate(iter_jsonl_dicts(transcript, slim_pi_record)):
-            if isinstance(windows := record.get("subscription_windows"), tuple):
-                observations.extend(windows)
-                continue
             entry_id = str(record.get("id") or f"line-{idx}")
             msg = record.get("message")
             if (
@@ -139,14 +129,8 @@ def collect_single_pi_member(
             provider_cost_usd=raw_cost,
             pricing_overrides=pricing_overrides,
         )
-    built = acc.build(subscription_windows=latest_subscription_windows(observations))
-    kept = (
-        built
-        if (
-            built.usage.total_tokens > 0 or built.usage.cost_usd > 0.0 or built.subscription_windows
-        )
-        else None
-    )
+    built = acc.build()
+    kept = built if (built.usage.total_tokens > 0 or built.usage.cost_usd > 0.0) else None
     store_cached_member(cache_key, kept)
     return kept
 
@@ -188,15 +172,7 @@ def resolve_pi_transcripts(member_dir: Path) -> tuple[Path, ...]:
 
 
 def slim_pi_record(parsed: dict[str, object]) -> dict[str, object] | None:
-    """Retain only assistant usage and allowlisted Pi quota metadata from one JSONL row."""
-    if parsed.get("type") == "custom":
-        if parsed.get("customType") == "forersi-rate-limits":
-            return {"subscription_windows": pi_rate_counters(parsed)}
-        if parsed.get("customType") == "forersi-quota":
-            windows = SubscriptionWindow.from_rate_limits(
-                "pi.codex_headers", parsed.get("data"), parsed.get("timestamp")
-            )
-            return {"subscription_windows": windows}
+    """Retain only entry `id` and assistant `message` usage metadata from one Pi JSONL row."""
     slim: dict[str, object] = {}
     if "id" in parsed:
         slim["id"] = parsed["id"]
@@ -206,32 +182,3 @@ def slim_pi_record(parsed: dict[str, object]) -> dict[str, object] | None:
         if slim_msg:
             slim["message"] = slim_msg
     return slim if slim else None
-
-
-def pi_rate_counters(entry: dict[str, object]) -> tuple[QuotaAmount, ...]:
-    """Read numeric response counters scoped to the responding Pi provider and model."""
-    data = entry.get("data")
-    observed_at = quota_event_time(entry.get("timestamp"))
-    if not isinstance(data, dict) or observed_at is None:
-        return ()
-    provider, model, counters = data.get("provider"), data.get("model"), data.get("counters")
-    if not isinstance(provider, str) or not provider or not isinstance(counters, dict):
-        return ()
-    pool = f"{provider}.{model}" if isinstance(model, str) and model else provider
-    result = []
-    for unit, row in counters.items():
-        if not isinstance(row, dict):
-            continue
-        with suppress(ValueError):
-            result.append(
-                QuotaAmount(
-                    source="pi.rate_headers",
-                    limit_id=pool,
-                    kind="rate",
-                    unit=unit,
-                    remaining=row.get("remaining"),
-                    resets_at=row.get("resets_at"),
-                    observed_at=observed_at,
-                )
-            )
-    return tuple(result)

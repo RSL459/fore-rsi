@@ -16,6 +16,7 @@ from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
+from time import time
 from typing import ClassVar
 
 from rich.text import Text
@@ -38,7 +39,7 @@ from forersi.agent_runtimes.account_profiles import (
     save_current_account_profile,
 )
 from forersi.agent_runtimes.installation import find_installed_cli
-from forersi.agent_runtimes.quota_monitor import QuotaMonitor
+from forersi.agent_runtimes.quota_monitor import refresh_account
 from forersi.agent_runtimes.usage import (
     SessionUsageSummary,
     TokenUsage,
@@ -74,9 +75,9 @@ from .budget_specs import (
     HarnessAccountStatus,
     build_interactive_login_script,
     count_active_role_slots,
+    format_account_quota,
     format_allocation_spec,
     format_duration_input,
-    format_subscription_quota,
     format_token_input,
     mask_email_short,
     parse_duration_input,
@@ -146,7 +147,7 @@ class SavedProfileRow(Horizontal):
                 Text("已存订阅：" if self.is_zh else "Saved:", style="dim"),
                 classes="account-provider",
             )
-            with ItemGrid(min_column_width=40):
+            with ItemGrid(min_column_width=24):
                 for profile in inactive[:4]:
                     yield SavedProfileButton(profile)
 
@@ -263,6 +264,11 @@ class BudgetHarnessModal(ModalScreen[BudgetModalOutcome | None]):
         height: 1;
         content-align: left middle;
     }
+    .account-quota {
+        display: none;
+        margin: 0 0 1 2;
+    }
+
     #per-backend-caps-box {
         height: auto;
         margin-bottom: 1;
@@ -447,7 +453,6 @@ class BudgetHarnessModal(ModalScreen[BudgetModalOutcome | None]):
         output_dir: Path,
         language: UiLanguage,
         usage_summary: SessionUsageSummary,
-        quota_monitor: QuotaMonitor,
         workflow_state: WorkflowState | None,
         pause_diag: PauseDiagnostic | None,
         quota_notices: tuple[QuotaNoticeSnapshot, ...] = (),
@@ -462,7 +467,6 @@ class BudgetHarnessModal(ModalScreen[BudgetModalOutcome | None]):
         self.output_dir = output_dir
         self.language = language
         self.usage_summary = usage_summary
-        self.quota_monitor = quota_monitor
         self.workflow_state = workflow_state
         self.pause_diag = pause_diag
         self.quota_notices = quota_notices
@@ -512,7 +516,10 @@ class BudgetHarnessModal(ModalScreen[BudgetModalOutcome | None]):
 
     def read_default_harness(self) -> str:
         """Read the session's primary `harness` key from `runtime/workflow.json`."""
-        workflow_record = WorkflowRunner.read_workflow_session(self.session_directory) or {}
+        workflow_record = read_json_dict(
+            WorkflowRunner.runtime_directory(self.session_directory)
+            / WorkflowConfig.SESSION_RECORD_NAME
+        )
         return str(workflow_record.get("harness") or "agy")
 
     def alternate_session_target(self) -> Path | None:
@@ -540,26 +547,53 @@ class BudgetHarnessModal(ModalScreen[BudgetModalOutcome | None]):
             )
         return status_text
 
-    def subscription_quota_text(self) -> Text:
-        """Keep session readings separate from the local account, which can change independently."""
-        quota = format_subscription_quota(
-            self.usage_summary,
-            is_zh=self.is_zh,
-            accounts=self.quota_monitor.windows,
-            statuses=self.quota_monitor.statuses,
-            owners=self.quota_monitor.owners,
-        )
-        if not quota:
-            return Text("服务商额度未知" if self.is_zh else "Provider quota unknown", style="dim")
-        title = "服务商额度" if self.is_zh else "Provider quota"
-        return Text(f"{title}\n{quota}")
+    def on_mount(self) -> None:
+        """Consult the quota cache only when this panel is opened."""
+        self.query_subscription_quota()
 
-    def refresh_subscription_quota(self) -> None:
-        """Expire old readings on the existing session clock, including while paused."""
-        label = self.query_one("#subscription-quota", Static)
-        quota = self.subscription_quota_text()
-        if label.content != quota:
-            label.update(quota)
+    def query_subscription_quota(self, *, force: bool = False) -> None:
+        """Use one cancellable worker per relevant harness, scoped to this panel."""
+        harnesses = {self.default_harness, *self.usage_summary.by_harness}
+        if self.latest_revision:
+            harnesses.update(
+                allocation.harness or self.default_harness
+                for allocations in self.latest_revision.task_submission.agent_team.roles.values()
+                for allocation in allocations
+                if allocation.quota != 0
+            )
+        active = {normalize_budget_harness_key(name) for name in harnesses}
+        for harness in active.intersection(ALL_HARNESS_KEYS):
+            self.query_account_quota(harness, force=force)
+
+    def query_account_quota(self, harness: str, *, force: bool) -> None:
+        """A profile change supersedes only this account's in-flight request."""
+        self.run_worker(
+            self.show_account_quota(harness, time() if force else 0),
+            group=f"account-quota-{harness}",
+            exclusive=True,
+        )
+
+    async def show_account_quota(self, harness: str, requested: float) -> None:
+        """Show the account's own readings, without changing the task's usage or limits."""
+        label = self.query_one(f"#quota-{harness}", Static)
+        label.display = False
+
+        def checking() -> None:
+            label.update("正在查询额度…" if self.is_zh else "Checking quota…")
+            label.display = True
+
+        try:
+            quota = await refresh_account(
+                self.session_directory, harness, requested=requested, on_checking=checking
+            )
+            if quota is None:
+                label.display = False
+                return
+            text = format_account_quota(quota, is_zh=self.is_zh)
+        except (OSError, ValueError, OverflowError):
+            text = ""
+        label.update(Text(text or ("额度未知" if self.is_zh else "Quota unknown")))
+        label.display = True
 
     def caps_toggle_label(self) -> str:
         """Return the localized label for the collapsible per-backend cap section toggle."""
@@ -688,10 +722,9 @@ class BudgetHarnessModal(ModalScreen[BudgetModalOutcome | None]):
                         yield logout_button
                         yield logout_spacer
 
+                    yield Static(id=f"quota-{harness_key}", classes="account-quota")
                     if harness_key in FILE_PROFILE_HARNESSES:
                         yield SavedProfileRow(harness_key, is_zh=is_zh)
-
-                yield Static(self.subscription_quota_text(), id="subscription-quota")
 
                 if submission is not None:
                     caps_box = Vertical(id="per-backend-caps-box")
@@ -940,6 +973,10 @@ class BudgetHarnessModal(ModalScreen[BudgetModalOutcome | None]):
                     )
                 )
             return
+        if button_id == "btn-refresh-auth":
+            self.query_subscription_quota(force=True)
+            await self.refresh_account_statuses()
+            return
         if button_id == "btn-toggle-backend-caps":
             self.caps_expanded = not self.caps_expanded
             self.query_one("#per-backend-caps-box", Vertical).display = self.caps_expanded
@@ -967,8 +1004,7 @@ class BudgetHarnessModal(ModalScreen[BudgetModalOutcome | None]):
                 activate_account_profile, harness_key, profile.profile_id
             )
             if activated:
-                self.quota_monitor.refresh(harness_key)
-                self.refresh_subscription_quota()
+                self.query_account_quota(harness_key, force=True)
                 await self.refresh_account_statuses()
                 notice_text = (
                     f"已切换 {display_harness_badge(harness_key)} 订阅账号 ({profile.label})"
@@ -1168,7 +1204,8 @@ class BudgetHarnessModal(ModalScreen[BudgetModalOutcome | None]):
         is_zh = self.is_zh
         paused_harnesses = self.current_paused_quota_harnesses()
         for harness_key in ALL_HARNESS_KEYS:
-            account_status = probe_harness_account_status(
+            account_status = await asyncio.to_thread(
+                probe_harness_account_status,
                 harness_key,
                 is_zh=is_zh,
                 quota_notice=next(
@@ -1271,8 +1308,8 @@ class BudgetHarnessModal(ModalScreen[BudgetModalOutcome | None]):
                 (state_directory / AUTH_PROBE_CACHE_FILENAME).unlink(missing_ok=True)
 
         await asyncio.to_thread(run_logout_io)
-        self.quota_monitor.refresh(normalized_harness)
-        self.refresh_subscription_quota()
+        self.workers.cancel_group(self, f"account-quota-{normalized_harness}")
+        self.query_one(f"#quota-{normalized_harness}", Static).display = False
         await self.refresh_account_statuses()
 
     async def launch_harness_login(self, harness_key: str) -> None:

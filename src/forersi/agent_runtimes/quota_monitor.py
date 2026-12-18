@@ -1,289 +1,319 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the ForeRSI project
 
-"""Share short-lived account readings across local viewers and detached workflows."""
+"""On-demand account quota for the local budget panel, isolated from session usage."""
 
 from __future__ import annotations
 
 import asyncio
 import json
+import os
+import re
+from collections.abc import Callable, Iterator
 from contextlib import suppress
+from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
 from time import time
+from typing import Any, BinaryIO, Literal
 
 from loguru import logger
+from pydantic import BaseModel, Field
 
-from forersi.agent_runtimes.account_profiles import (
-    inspect_local_harness_account,
-    read_json_dict,
-)
-from forersi.agent_runtimes.pi.quota import configured_pi_providers, pi_account_key, query_pi_quota
-from forersi.agent_runtimes.quota_pools import (
-    SEAT_PREFIX,
-    AccountSnapshot,
-    claude_account_key,
-    codex_login_tokens,
-    codex_owner,
-)
-from forersi.agent_runtimes.subscription_quota import query_account_windows
-from forersi.agent_runtimes.usage_store import QuotaAmount, QuotaObservation, QuotaReading
+from forersi.agent_runtimes.account_profiles import account_key, read_json_dict
+from forersi.agent_runtimes.ephemeral import run_headless_cli
+from forersi.agent_runtimes.installation import find_installed_cli
+from forersi.agent_runtimes.pi.quota import pi_balance_keys, query_pi_balances
 from forersi.config import WorkflowConfig, user_state_dir
-from forersi.utils.paths import try_lock_file_nonblocking, write_private_text
+from forersi.utils.paths import try_lock_file_nonblocking, unlock_file, write_private_text
+from forersi.workflow_runtimes.session_location import owns_native_harness_storage
 
-__all__ = ["QuotaMonitor", "cached_account_windows", "visible_windows"]
+__all__ = ["AccountQuota", "parse_account_windows", "refresh_account"]
 
-NATIVE_HARNESSES = ("codex", "antigravity", "claude")
-REFRESH_SECONDS = 300
-POLL_SECONDS = 10
-Windows = tuple[QuotaReading, ...]
-
-
-class QuotaMonitor:
-    """Poll each provider independently. Manual refreshes coalesce with in-flight queries."""
-
-    def __init__(self, *, include_pi: bool = False) -> None:
-        self.include_pi = include_pi
-        self.task: asyncio.Task[None] | None = None
-        self.wakeup = asyncio.Event()
-        self.readings: dict[str, AccountSnapshot] = {}
-        self.requested: dict[str, float] = {}
-        self.statuses: dict[str, str] = {}
-
-    @property
-    def windows(self) -> Windows:
-        """Return readings in a stable order regardless of request latency."""
-        providers = sorted(name for name in self.readings if name.startswith("pi."))
-        return tuple(
-            w
-            for name in (*NATIVE_HARNESSES, *providers)
-            if name in self.readings
-            for w in self.readings[name].windows
-        )
-
-    @property
-    def owners(self) -> dict[str, str]:
-        """Pair current readings with their local account fingerprints for display only."""
-        return {
-            name: snapshot.owner
-            for name, snapshot in self.readings.items()
-            if snapshot.windows and snapshot.owner.startswith(SEAT_PREFIX)
-        }
-
-    def start(self, directory: Path) -> None:
-        """Start once for the local root session."""
-        if self.task is None and local_session(directory):
-            self.task = asyncio.create_task(self.poll())
-
-    def account_sources(self) -> tuple[str, ...]:
-        """Discover Pi logins only for the local account viewer."""
-        if not self.include_pi:
-            return NATIVE_HARNESSES
-        return (*NATIVE_HARNESSES, *(f"pi.{provider}" for provider in configured_pi_providers()))
-
-    def refresh(self, harness: str | None = None) -> None:
-        """Clear old logins immediately, including all providers in a changed Pi profile."""
-        if self.task is None:
-            return
-        for name in set(self.account_sources()) | self.readings.keys() | self.statuses.keys():
-            if harness is None or name == harness or name.startswith(f"{harness}."):
-                self.readings.pop(name, None)
-                self.statuses.pop(name, None)
-                self.requested[name] = time()
-        self.wakeup.set()
-
-    async def poll(self) -> None:
-        """Run independent queries for configured accounts only.
-
-        Execution flow:
-            discover configured accounts --> retire old logins --> refresh idle providers
-                --> wait for a login change, manual refresh or next poll
-        """
-        active: dict[str, asyncio.Task[None]] = {}
-        keys: dict[str, str] = {}
-        async with asyncio.TaskGroup() as group:
-            while True:
-                self.wakeup.clear()
-                sources = self.account_sources()
-                for name in set(keys) - set(sources):
-                    keys.pop(name)
-                    self.readings.pop(name, None)
-                    self.statuses.pop(name, None)
-                    self.requested.pop(name, None)
-                    if retiring := active.pop(name, None):
-                        retiring.cancel()
-                for name in sources:
-                    try:
-                        key = account_key(name)
-                    except (OSError, ValueError):
-                        key = ""
-                    if key != keys.get(name):
-                        keys[name] = key
-                        self.readings.pop(name, None)
-                        self.statuses.pop(name, None)
-                        if previous := active.pop(name, None):
-                            previous.cancel()
-                    if not key or (name in active and not active[name].done()):
-                        continue
-                    active[name] = group.create_task(self.update_account(name, key))
-                with suppress(TimeoutError):
-                    async with asyncio.timeout(POLL_SECONDS):
-                        await self.wakeup.wait()
-
-    async def update_account(self, name: str, key: str) -> None:
-        """Publish an independent result unless a newer manual refresh superseded it."""
-        self.statuses[name] = "checking"
-        try:
-            readings = await refresh_account(name, key, self.requested.pop(name, 0))
-        except Exception as error:
-            logger.debug("Quota unavailable for {} ({})", name, type(error).__name__)
-            readings = AccountSnapshot()
-        if name in self.requested:
-            self.wakeup.set()
-            return
-        self.readings[name] = readings
-        if readings.windows:
-            self.statuses.pop(name, None)
-        else:
-            self.statuses[name] = "unknown"
-
-    async def close(self) -> None:
-        """Stop pending queries and let each CLI release its process tree."""
-        if self.task is not None:
-            self.task.cancel()
-            await asyncio.gather(self.task, return_exceptions=True)
-            self.task = None
+CACHE_SECONDS = 300
+QUERY_TIMEOUT = 25
 
 
-def cached_account_windows(directory: Path, harnesses: set[str]) -> Windows:
-    """Keep Pi logins private to the viewer and limit prompts to native harnesses in use.
+class QuotaReading(BaseModel, frozen=True, allow_inf_nan=False):
+    """One native plan window or Pi balance, in the provider's units."""
 
-    A Pi model name can include another provider's name. Only Pi's own session
-    events identify what the member actually observed.
-    """
-    if not local_session(directory):
-        return ()
-    result = []
-    for harness in NATIVE_HARNESSES:
-        if harness not in harnesses:
-            continue
-        try:
-            result.extend(read_snapshot(harness, account_key(harness)).windows)
-        except (OSError, ValueError):
-            continue
-    return tuple(result)
+    pool: str = Field(pattern=r"^[A-Za-z0-9_./-]+$")
+    remaining: float
+    unit: Literal["%", "USD", "CNY"] = "%"
+    minutes: int | None = Field(default=None, gt=0)
+    resets_at: int | None = None
 
 
-def visible_windows(history: Windows, accounts: Windows) -> Windows:
-    """Prefer the signed-in provider over session history, which may span several logins."""
-    now = time()
-    current = tuple(
-        w for w in accounts if not w.expired(now) and 0 <= now - w.observed_at < REFRESH_SECONDS
-    )
-    covered = {w.source.removesuffix(".account") for w in current}
-    return current + tuple(
-        w
-        for w in history
-        if isinstance(w, QuotaAmount)
-        or (f"pi.{w.limit_id}" if w.harness == "pi" else w.harness) not in covered
-    )
+class AccountQuota(BaseModel, frozen=True, allow_inf_nan=False):
+    """The private cache stores only a login digest, time and numeric readings."""
+
+    account: str
+    checked: float
+    readings: list[QuotaReading]
 
 
-async def refresh_account(harness: str, key: str, requested: float) -> AccountSnapshot:
-    """Elect one process to issue a native request. Followers pick up its atomic result.
+async def refresh_account(
+    directory: Path,
+    harness: str,
+    *,
+    requested: float = 0,
+    on_checking: Callable[[], None] | None = None,
+) -> AccountQuota | None:
+    """Check a signed-in account on demand, sharing results across local budget panels.
 
     Execution flow:
-        read matching cache --> on miss, try exclusive file lock --> recheck cache
-            --> query native CLI --> verify unchanged login --> atomically replace snapshot
+        verify session and login --> reuse private cache or wait for writer
+            --> recheck after locking --> query --> discard results if the login changed
     """
+    if not await asyncio.to_thread(local_session, directory):
+        return None
+    key, credentials = await asyncio.to_thread(quota_login, harness)
     if not key:
-        return AccountSnapshot()
-    snapshot = read_snapshot(harness, key)
-    if snapshot.checked and snapshot.checked >= requested:
-        return snapshot
-    path = cache_path(harness)
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with path.with_suffix(".lock").open("a+b") as handle:
-        if not try_lock_file_nonblocking(handle):
-            return snapshot
-        snapshot = read_snapshot(harness, key)
-        if snapshot.checked and snapshot.checked >= requested:
-            return snapshot
+        return None
+    path = user_state_dir() / "subscription_quota" / f"{harness}.json"
+    if cached := await asyncio.to_thread(read_snapshot, path, key, requested):
+        return cached
+    if on_checking:
+        on_checking()
+    with await asyncio.to_thread(open_account_lock, path) as handle:
+        waited = False
+        async with asyncio.timeout(QUERY_TIMEOUT + 10):
+            while not await asyncio.to_thread(try_lock_file_nonblocking, handle):
+                waited = True
+                await asyncio.sleep(0.1)
         try:
-            if harness.startswith("pi."):
-                snapshot = await query_pi_quota(harness.removeprefix("pi."), key)
-            else:
-                windows = await query_account_windows(harness)
-                snapshot = AccountSnapshot(windows, key)
-        except Exception as error:
-            logger.debug("Quota query for {} failed ({})", harness, type(error).__name__)
-            snapshot = AccountSnapshot()
-        if key != account_key(harness):
-            return AccountSnapshot()
+            if waited and key != (await asyncio.to_thread(quota_login, harness))[0]:
+                return None
+            if cached := await asyncio.to_thread(read_snapshot, path, key, requested):
+                return cached
+            try:
+                if harness == "pi":
+                    readings = [
+                        QuotaReading(pool=label, remaining=amount, unit=unit)
+                        for label, amount, unit in await query_pi_balances(credentials)
+                    ]
+                else:
+                    readings = await query_account_windows(harness)
+            except Exception as error:
+                logger.debug("Quota query for {} failed ({})", harness, type(error).__name__)
+                readings = []
+            if key != (await asyncio.to_thread(quota_login, harness))[0]:
+                return None
+            now = time()
+            result = AccountQuota(
+                account=key,
+                checked=now,
+                readings=[row for row in readings if row.resets_at is None or row.resets_at > now],
+            )
+            await asyncio.to_thread(write_private_text, path, result.model_dump_json())
+            return result
+        finally:
+            await asyncio.to_thread(unlock_file, handle)
+
+
+def quota_login(harness: str) -> tuple[str, dict[str, str]]:
+    """Only Pi needs API keys. Native CLIs handle their own authentication."""
+    if harness != "pi":
+        return account_key(harness), {}
+    keys = pi_balance_keys()
+    return sha256(json.dumps(keys, sort_keys=True).encode()).hexdigest() if keys else "", keys
+
+
+def open_account_lock(path: Path) -> BinaryIO:
+    """Keep the writer lock separate from the atomically replaced cache."""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return path.with_suffix(".lock").open("a+b")
+
+
+def read_snapshot(path: Path, key: str, requested: float) -> AccountQuota | None:
+    """Reuse a fresh result, including a recent empty response from an unsupported CLI."""
+    with suppress(OSError, ValueError):
+        snapshot = AccountQuota.model_validate_json(path.read_bytes())
         now = time()
-        windows = tuple(w for w in snapshot.windows if not w.expired(now))
-        payload = {"account": key, "checked": now, "windows": [w.model_dump() for w in windows]}
-        if windows and snapshot.owner and harness.startswith("pi."):
-            payload["owner"] = snapshot.owner
-        write_private_text(path, json.dumps(payload))
-        return AccountSnapshot(windows, snapshot.owner, now)
-
-
-def read_snapshot(harness: str, key: str) -> AccountSnapshot:
-    """Read a matching result, including a recent failed attempt to prevent a retry storm."""
-    if not key:
-        return AccountSnapshot()
-    data = read_json_dict(cache_path(harness))
-    checked = data.get("checked")
-    now = time()
-    if (
-        data.get("account") != key
-        or not isinstance(checked, (int, float))
-        or not 0 <= now - checked < REFRESH_SECONDS
-    ):
-        return AccountSnapshot()
-    windows = QuotaObservation.read_saved(data.get("windows"))
-    if not windows and now - checked >= 60:
-        return AccountSnapshot()
-    valid = tuple(w for w in windows if w.source == f"{harness}.account" and not w.expired(now))
-    owner = data.get("owner") if harness.startswith("pi.") else key
-    return AccountSnapshot(
-        valid, owner if isinstance(owner, str) else "", checked if len(valid) == len(windows) else 0
-    )
-
-
-def cache_path(harness: str) -> Path:
-    """Keep the latest account snapshot outside session and workflow state."""
-    return user_state_dir() / "subscription_quota" / f"{harness}.json"
-
-
-def account_key(harness: str) -> str:
-    """Invalidate cached observations when the native login or active account changes."""
-    if harness.startswith("pi."):
-        return pi_account_key(harness.removeprefix("pi."))
-    if harness == "codex":
-        tokens = codex_login_tokens()
-        workspace = tokens.get("account_id")
-        access = tokens.get("access_token")
-        if owner := codex_owner(workspace, access, tokens.get("id_token")):
-            return owner
-        # An opaque token isolates logins even if several users share a workspace.
-        if not isinstance(access, str) or not access.strip():
-            return ""
-        identity = json.dumps([workspace, access])
-    elif harness == "claude":
-        return claude_account_key()
-    else:
-        account = inspect_local_harness_account(harness)
-        if not account.has_oauth or account.has_api_key or not account.identity.strip():
-            return ""
-        identity = account.identity.strip()
-    return sha256(identity.encode()).hexdigest()
+        if (
+            snapshot.account == key
+            and requested <= snapshot.checked <= now
+            and now - snapshot.checked < CACHE_SECONDS
+            and all(row.resets_at is None or row.resets_at > now for row in snapshot.readings)
+        ):
+            return snapshot
+    return None
 
 
 def local_session(directory: Path) -> bool:
-    """Never bind the viewer's login to an SSH mirror, including a nested session."""
-    if (user_state_dir() / "remote_sessions") in directory.resolve().parents:
+    """Keep host credentials out of mirrors, completed runs and relocated copies."""
+    directory = directory.resolve()
+    if directory.is_relative_to((user_state_dir() / "remote_sessions").resolve()):
         return False
-    record = directory / WorkflowConfig.RUNTIME_DIR_NAME / WorkflowConfig.SESSION_RECORD_NAME
-    return not read_json_dict(record).get("remote_ssh_target")
+    runtime = directory / WorkflowConfig.RUNTIME_DIR_NAME
+    record = read_json_dict(runtime / WorkflowConfig.SESSION_RECORD_NAME)
+    return record.get("state") in ("running", "stopped") and owns_native_harness_storage(directory)
+
+
+async def query_account_windows(harness: str) -> list[QuotaReading]:
+    """Use the installed login, with no installer, interactive sign-in or transcript persistence.
+
+    Execution flow:
+        Codex --> app-server account/rateLimits/read --> parse_account_windows
+        Antigravity --> usage --json --> parse_account_windows
+        Claude Code --> version check --> /usage stream --> parse_account_windows
+    """
+    if harness == "codex":
+        from forersi.agent_runtimes.codex.app_server import CodexAppServer
+        from forersi.agent_runtimes.codex.runtime import CodexAgentRuntime
+
+        executable = await asyncio.to_thread(CodexAgentRuntime.find_executable)
+        if executable is None:
+            return []
+        server = CodexAppServer()
+        try:
+            async with asyncio.timeout(QUERY_TIMEOUT):
+                await server.start(executable, [])
+                payload = await server.request("account/rateLimits/read", {})
+                return parse_account_windows(harness, payload)
+        finally:
+            await server.close()
+    if harness == "antigravity":
+        from forersi.agent_runtimes.antigravity.runtime import AntigravityAgentRuntime
+
+        executable = await asyncio.to_thread(
+            find_installed_cli, "agy", AntigravityAgentRuntime.default_installed_path()
+        )
+        arguments = ["usage", "--json"]
+    elif harness == "claude":
+        if not await asyncio.to_thread(account_key, "claude"):
+            return []
+        executable = await asyncio.to_thread(
+            find_installed_cli,
+            "claude",
+            Path.home() / ".local/bin" / ("claude.exe" if os.name == "nt" else "claude"),
+        )
+        arguments = [
+            "-p",
+            "/usage",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--no-session-persistence",
+            "--tools",
+            "",
+            "--strict-mcp-config",
+            "--setting-sources",
+            "",
+        ]
+    else:
+        return []
+    if executable is None:
+        return []
+    if harness == "claude":
+        # Older releases cannot return the SDK usage_report for a headless /usage command.
+        version, _, code, timed_out = await run_headless_cli(
+            [str(executable), "--version"], cwd=Path.home(), stdin_text=None, timeout_seconds=10
+        )
+        match = re.match(r"v?(\d+)\.(\d+)\.(\d+)\b", version.strip())
+        if timed_out or code or not match or tuple(map(int, match.groups())) < (2, 1, 273):
+            return []
+    stdout, _, code, timed_out = await run_headless_cli(
+        [str(executable), *arguments],
+        cwd=Path.home(),
+        stdin_text=None,
+        timeout_seconds=QUERY_TIMEOUT,
+    )
+    if timed_out or code:
+        return []
+    for message in stdout.splitlines() if harness == "claude" else [stdout]:
+        with suppress(ValueError, RecursionError):
+            payload = json.loads(message)
+            if isinstance(payload, dict) and (windows := parse_account_windows(harness, payload)):
+                return windows
+    return []
+
+
+def parse_account_windows(harness: str, payload: dict[str, Any]) -> list[QuotaReading]:
+    """Normalize native percentages without guessing missing windows or reset times."""
+    windows: list[QuotaReading] = []
+
+    def rows(value: object) -> Iterator[dict[str, Any]]:
+        if isinstance(value, list):
+            yield from (row for row in value if isinstance(row, dict))
+
+    def record(pool: object, minutes: object, value: object, reset: object) -> None:
+        fraction = harness == "antigravity"
+        if not isinstance(pool, str) or type(minutes) is not int or minutes <= 0:
+            return
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (float, int))
+            or not 0 <= value <= (1 if fraction else 100)
+        ):
+            return
+        with suppress(ValueError):
+            windows.append(
+                QuotaReading(
+                    pool=pool,
+                    minutes=minutes,
+                    remaining=value * 100 if fraction else 100 - value,
+                    resets_at=reset_timestamp(reset),
+                )
+            )
+
+    if harness == "codex":
+        pools = payload.get("rateLimitsByLimitId")
+        if not isinstance(pools, dict) or not pools:
+            pools = {"codex": payload.get("rateLimits")}
+        for key, pool in pools.items():
+            if not isinstance(pool, dict):
+                continue
+            for name in ("primary", "secondary"):
+                window = pool.get(name)
+                if isinstance(window, dict):
+                    record(
+                        pool.get("limitId") or key,
+                        window.get("windowDurationMins"),
+                        window.get("usedPercent"),
+                        window.get("resetsAt"),
+                    )
+    elif harness == "antigravity" and payload.get("status") == "SUCCESS":
+        command = payload.get("command")
+        data = command.get("data") if isinstance(command, dict) else None
+        for group in rows(data.get("groups") if isinstance(data, dict) else None):
+            for bucket in rows(group.get("buckets")):
+                minutes = {"weekly": 10080, "5h": 300, "daily": 1440}.get(str(bucket.get("window")))
+                record(
+                    bucket.get("id"),
+                    minutes,
+                    bucket.get("remaining_fraction"),
+                    bucket.get("reset_time"),
+                )
+    elif harness == "claude":
+        report = payload.get("usage_report")
+        rates = report.get("rate_limits") if isinstance(report, dict) else None
+        for row in rows(rates.get("limits") if isinstance(rates, dict) else None):
+            kind = str(row.get("kind"))
+            minutes = {"session": 300, "weekly_all": 10080, "weekly_scoped": 10080}.get(kind)
+            pool_id = "claude"
+            if kind == "weekly_scoped":
+                scope = row.get("scope")
+                if not isinstance(scope, dict):
+                    continue
+                labels = [
+                    str(part["display_name"])
+                    for part in (scope.get("model"), scope.get("surface"))
+                    if isinstance(part, dict) and part.get("display_name")
+                ]
+                pool_id = re.sub(r"[^A-Za-z0-9_.-]+", "-", "-".join(labels)).strip("-")
+            record(pool_id, minutes, row.get("percent"), row.get("resets_at"))
+    return windows
+
+
+def reset_timestamp(value: object) -> int | None:
+    """An unrecognized reset does not invalidate a reported balance."""
+    with suppress(ValueError, OSError, OverflowError):
+        if type(value) is int and value > 0:
+            datetime.fromtimestamp(value)
+            return value
+        if isinstance(value, str):
+            stamp = datetime.fromisoformat(value)
+            if stamp.tzinfo is not None:
+                return int(stamp.timestamp())
+    return None

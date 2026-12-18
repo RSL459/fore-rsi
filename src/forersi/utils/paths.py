@@ -30,41 +30,6 @@ WINDOWS_TRANSIENT_REPLACE_WINERRORS = frozenset({5, 32})
 WINDOWS_REPLACE_RETRY_DELAYS_SECONDS = (0.01, 0.02, 0.04, 0.08, 0.1, 0.15, 0.2, 0.25, 0.3)
 
 
-def try_lock_file_nonblocking(handle: BinaryIO) -> bool:
-    """Attempt a non-blocking exclusive OS lock on `handle`, returning `False` when contended."""
-    try:
-        if os.name == "nt":
-            import msvcrt
-
-            handle.seek(0)
-            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)  # type: ignore[attr-defined]
-        else:
-            import fcntl
-
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return True
-    except OSError as error:
-        if error.errno in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
-            return False
-        if os.name == "nt":
-            return False
-        raise
-
-
-def unlock_file(handle: BinaryIO) -> None:
-    """Release an exclusive OS lock previously acquired by `try_lock_file_nonblocking`."""
-    with suppress(OSError):
-        if os.name == "nt":
-            import msvcrt
-
-            handle.seek(0)
-            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)  # type: ignore[attr-defined]
-        else:
-            import fcntl
-
-            fcntl.flock(handle, fcntl.LOCK_UN)
-
-
 def resolve_project_path(path: Path) -> Path:
     """Resolve relative `path` against the enclosing `.git` root, or `Path.cwd()` outside Git.
 
@@ -275,3 +240,38 @@ def remove_directory_tree(path: Path, *, ignore_errors: bool = False) -> None:
     except OSError:
         if not ignore_errors:
             raise
+
+
+def try_lock_file_nonblocking(handle: BinaryIO) -> bool:
+    """Attempt a non-blocking exclusive OS lock on `handle`, returning `False` when contended."""
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)  # type: ignore[attr-defined]
+        else:
+            import fcntl
+
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError as error:
+        if error.errno in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+            return False
+        if os.name == "nt":
+            return False
+        raise
+
+
+def unlock_file(handle: BinaryIO) -> None:
+    """Release an exclusive OS lock previously acquired by `try_lock_file_nonblocking`."""
+    with suppress(OSError):
+        if os.name == "nt":
+            import msvcrt
+
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)  # type: ignore[attr-defined]
+        else:
+            import fcntl
+
+            fcntl.flock(handle, fcntl.LOCK_UN)

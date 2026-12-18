@@ -132,6 +132,16 @@ Coordinator 会根据任务复杂度、本机可用后端与跨厂商交叉审�
 
 Coordinator 会把这条方向排进待探索队列，由下一名空闲的 Explorer 接手，不影响现有并发配额。
 
+### 查看账号余量
+
+按 `b` 打开「账号、模型与预算」。各账号下方会显示剩余百分比或余额、查询时间和服务商返回的重置时间，均为本地时间。服务商未返回的周期不会显示。各后端独立展示余量，不改变任务预算或调度策略。
+
+打开面板时只查询所选本地会话使用的后端。多个窗口共用本机私有缓存，最长五分钟。点击「刷新状态」可重新查询，切换已保存的账号会刷新对应后端。已完成的会话、SSH 镜像和主机或路径与记录不符的副本会跳过本机查询。系统不会在后台轮询，也不会把账号余量写入会话用量记录。
+
+- Codex 通过本机应用服务器的 `account/rateLimits/read` 查询。Antigravity 通过 `agy usage --json` 查询，可分别显示 Gemini 和 Claude/GPT 的额度。
+- Claude Code 2.1.273 及以上版本在订阅支持时通过 `/usage` 查询。使用自定义启动程序、网关或云后端时跳过查询。
+- Pi 通过公开接口查询 [DeepSeek](https://api-docs.deepseek.com/api/get-user-balance/)、[OpenRouter](https://openrouter.ai/docs/api/reference/limits) 和 Moonshot（[国际站](https://platform.moonshot.ai/docs/api/balance)、[国内站](https://platform.moonshot.cn/docs/api/balance)）。`openrouter/key` 表示密钥剩余额度。密钥未设上限时，若有权限则显示账户余额。使用 `MOONSHOT_API_KEY` 时，请将 Pi 默认服务商设为 `moonshotai` 或 `moonshotai-cn` 以指定区域。Pi 跳过自定义路由、需要执行命令的密钥及 OAuth 令牌。
+
 ### 设置时间、Token、金额预算与停止条件
 
 你可以单独或组合设置时长、累计 Token、估算美元金额与指标停止条件，任一上限先达到即平稳收尾停机：
@@ -141,29 +151,6 @@ Coordinator 会把这条方向排进待探索队列，由下一名空闲的 Expl
 - 金额预算（`cost_budget`）：例如 "模型总开销控制在 $50 以内"。按未缓存输入、缓存读写、输出和长上下文阶梯价实时累计美元成本；启用该项时所有在岗模型都需有单价配置（内置或写在 `pricing.toml` 中），否则 `submit_task` 会提示补充单价或改用 `token_budget`。
 - 动态调整与续跑：中途修订任务不会清零已消耗额度。运行中可随时调高、调低（需高于已消耗值）或取消预算；因预算到点停机后，执行 `forersi resume` 并在 Coordinator 中调高上限即可从原断点继续跑。
 - 指标停止条件（`stop_conditions`）：例如 "当某个方案通过 GSM8K 质量检查且 C16 输出吞吐较基线 #0 提升 15% 时结束任务"。须经 Checker 核实实验证据后才会触发全队收尾。
-
-### 查看订阅余量
-
-按 `b` 打开「账号、模型与预算」。预算面板会显示额度池、周期、剩余额度、重置时间（如有），以及读数来源和本地时间。多个角色共用同一额度池时，每个周期只显示一次。
-
-本地会话启动时通过 Codex 应用服务器的 `account/rateLimits/read` 和 Antigravity 的 `agy usage --json` 查询已登录账号。Antigravity 可分别返回 Gemini 和 Claude/GPT 的额度。Claude Code 2.1.273 及以上版本在订阅支持时通过内置的 `/usage` 读取结构化报告。多个窗口共用结果，最长缓存五分钟。点击「刷新状态」可立即重新查询并重读会话记录。切换已保存的账号后，原账号的查询结果会清除。查看 SSH 镜像时不会查询本机账号。
-
-“共享额度池”一行会列出共用同一份订阅额度的两个入口。Codex 和 Pi/openai-codex 按工作区和用户匹配，Claude Code 和 Pi/anthropic 按组织和账号匹配。Claude Code 已登录时，Pi 还可能查询 Anthropic 的 OAuth 账号资料以核对身份。本地额度缓存只保留身份标识的哈希值。用量范围和周期相同的额度只显示最新一次读数，并标明查询来源。身份信息不足、重置时间冲突或只有会话记录时，仍分开显示。共享标记不影响任务预算和调度。
-
-Pi 会分别查询当前配置中的服务商。各服务商独立刷新。能否读取以下数据，取决于登录方式、权限和服务商返回的字段。
-
-| Pi 服务商 | 可显示的数据 |
-|---|---|
-| Radius、Vercel AI Gateway | 组织可用余额 |
-| OpenRouter | 密钥剩余额度，或在权限允许时读取账户积分余额 |
-| DeepSeek、Moonshot AI、小米 MiMo | 按接口返回币种或区域结算币种显示账户余额 |
-| Kimi Code、OpenCode Go、Z.AI、MiniMax、小米 Token Plan | 分周期或模型显示剩余百分比，或显示套餐剩余点数 |
-| OpenAI Codex、Anthropic、Google AI Ultra | Pi 的 OAuth 登录有效且接口支持时显示套餐余量 |
-| GitHub Copilot | 配置 Copilot 的 GitHub 令牌后显示有限额项目的剩余百分比，暂不支持企业域名 |
-
-ForeRSI 读取 `PI_CODING_AGENT_DIR` 或 `~/.pi/agent` 下的 `auth.json` 和服务商专用密钥环境变量。需要执行命令才能获取的密钥、`models.json` 中覆盖的服务商和已过期的 OAuth 令牌会跳过主动查询。Moonshot 国内站与国际站共用 `MOONSHOT_API_KEY` 时，请在 Pi 中选定默认服务商（`moonshotai-cn` 或 `moonshotai`），只会向选定区域发起查询。接口变化或权限不足时，当前账号额度显示为未知。
-
-标有「会话记录于」的 Codex 或 Pi 读数可能属于之前登录的账号。Pi 还会从正常请求的响应头读取 OpenAI 兼容格式和 Anthropic 格式的请求数、Token 速率余量，自定义服务商也可使用。这些计数最长保留一分钟。Pi 账号的主动查询和结果仅限本地查看界面。会话监控只接收本会话记录中的 Pi 读数。账户余额、订阅余量和速率限制分开显示，不改变任务预算、角色并发数或自动恢复行为。
 
 ### 暂停、终止与异常自动恢复
 

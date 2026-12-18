@@ -20,15 +20,13 @@ from collections.abc import Callable, Sequence
 from contextlib import suppress
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from time import monotonic, time
+from time import monotonic
 
-from forersi.agent_runtimes.quota_monitor import cached_account_windows, visible_windows
 from forersi.agent_runtimes.saved_transcript import (
     discover_saved_members,
     list_saved_member_transcript_files,
 )
 from forersi.agent_runtimes.usage import collect_session_usage
-from forersi.agent_runtimes.usage_store import QuotaAmount, SubscriptionWindow
 from forersi.config import WorkflowConfig
 from forersi.reporting import BASELINE_ID
 from forersi.reporting.frontier_brief import FRONTIER_BRIEF_FILENAME
@@ -463,10 +461,6 @@ def build_monitored_session_context(
             items = target_pool.list()
             metric_progress = target_pool.comparison_catalog()
         usage = collect_session_usage(session_dir, items=items)
-        quota = visible_windows(
-            usage.subscription_windows, cached_account_windows(session_dir, set(usage.by_harness))
-        )
-        observed_at = time()
         active_secs = usage.active_seconds or 0.0
         configured_units = 0
         if (session_dir / WorkflowConfig.RUNTIME_DIR_NAME / TASK_DIR_NAME).is_dir():
@@ -581,18 +575,6 @@ def build_monitored_session_context(
                 "experiment_unit_seconds": usage.experiment_unit_seconds,
                 "configured_resource_units": configured_units,
                 "time_weighted_unit_utilization": unit_utilization,
-                "subscription_windows": [
-                    window.model_dump()
-                    | ({"remaining_percent": None} if window.expired(observed_at) else {})
-                    for window in quota
-                    if isinstance(window, SubscriptionWindow)
-                ],
-                "provider_amounts": [
-                    reading.model_dump()
-                    | ({"remaining": None} if reading.expired(observed_at) else {})
-                    for reading in quota
-                    if isinstance(reading, QuotaAmount)
-                ],
                 "total_turns": usage.total.turns,
                 "total_tokens": usage.total.total_tokens,
                 "cache_hit_rate": (

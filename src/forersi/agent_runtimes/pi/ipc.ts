@@ -41,42 +41,6 @@ export default function serveIpc(pi: ExtensionAPI): void {
   // A session opened before login can acquire its model only when its first turn starts.
   pi.on("before_agent_start", selectWindow);
 
-  // Keep only numeric subscription windows. Other headers may contain credentials.
-  pi.on("after_provider_response", ({ headers }, context) => {
-    const provider = context.model?.provider;
-    if (!provider || !/^[a-zA-Z0-9_.-]+$/.test(provider)) return;
-    const counters: Record<string, { remaining: number; resets_at?: number }> = {};
-    for (const unit of ["requests", "tokens", "input-tokens", "output-tokens"]) {
-      for (const [remainingKey, resetKey] of [
-        ["anthropic-ratelimit-" + unit + "-remaining", "anthropic-ratelimit-" + unit + "-reset"],
-        ["x-ratelimit-remaining-" + unit, "x-ratelimit-reset-" + unit],
-      ]) {
-        const raw = headers[remainingKey]?.trim();
-        if (!raw || !/^[0-9]+$/.test(raw) || !Number.isSafeInteger(Number(raw))) continue;
-        counters[unit] = { remaining: Number(raw), resets_at: rateResetTime(headers[resetKey]) };
-        break;
-      }
-    }
-    if (Object.keys(counters).length) {
-      const model = context.model?.id.replace(/[^A-Za-z0-9_.-]+/g, "-");
-      pi.appendEntry("forersi-rate-limits", { provider, model, counters });
-    }
-    if (provider !== "openai-codex") return;
-    const limits: Record<string, object> = {};
-    for (const key of ["primary", "secondary"]) {
-      const prefix = "x-codex-" + key + "-";
-      const rawUsed = headers[prefix + "used-percent"]?.trim();
-      const minutes = Number(headers[prefix + "window-minutes"]);
-      const reset = headers[prefix + "reset-at"];
-      if (!rawUsed || !Number.isInteger(minutes) || minutes <= 0) continue;
-      const used = Number(rawUsed);
-      if (!Number.isFinite(used) || used < 0 || used > 100) continue;
-      if (reset !== undefined && (!Number.isSafeInteger(Number(reset)) || Number(reset) <= 0)) continue;
-      limits[key] = { used_percent: used, window_minutes: minutes, resets_at: reset === undefined ? null : Number(reset) };
-    }
-    if (Object.keys(limits).length) pi.appendEntry("forersi-quota", { limit_id: "openai-codex", ...limits });
-  });
-
   let lastCompactionAttempt: string | null | undefined;
   let server: Server | undefined;
   let socketPath: string | undefined;
@@ -286,25 +250,6 @@ export default function serveIpc(pi: ExtensionAPI): void {
       socketPath = undefined;
     }
   });
-}
-
-function rateResetTime(raw?: string): number | undefined {
-  if (!raw) return undefined;
-  const value = raw.trim();
-  if (/^\d{10}(?:\d{3})?$/.test(value)) {
-    return value.length === 10 ? Number(value) : Math.ceil(Number(value) / 1000);
-  }
-  if (/^\d{4}-\d\d-\d\dT.*(?:Z|[+-]\d\d:\d\d)$/.test(value)) {
-    const date = Date.parse(value);
-    return Number.isFinite(date) ? Math.ceil(date / 1000) : undefined;
-  }
-  if (!/^(?:\d+(?:\.\d+)?(?:ms|s|m|h|d))+$/.test(value)) return undefined;
-  const scale: Record<string, number> = { ms: 1, s: 1000, m: 60000, h: 3600000, d: 86400000 };
-  let delay = 0;
-  for (const part of value.matchAll(/(\d+(?:\.\d+)?)(ms|s|m|h|d)/g)) {
-    delay += Number(part[1]) * scale[part[2]];
-  }
-  return Math.ceil((Date.now() + delay) / 1000);
 }
 
 async function readMessageRequest(request: IncomingMessage): Promise<MessageRequest> {

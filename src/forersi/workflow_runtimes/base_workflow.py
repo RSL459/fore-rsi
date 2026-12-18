@@ -17,7 +17,6 @@ from typing import TYPE_CHECKING, ClassVar, Literal, TypeVar
 
 from loguru import logger
 
-from forersi.agent_runtimes.quota_monitor import QuotaMonitor
 from forersi.agent_runtimes.usage import (
     MemberUsage,
     SessionUsageSummary,
@@ -510,7 +509,15 @@ class BaseWorkflow(ABC):
                 role_names=self.agent_roles.keys(),
             )
             prior_member = self.cached_member_usages.get(member_key)
-            matched = MemberUsage.reconcile(live_member, prior_member)
+            matched = (
+                live_member
+                if live_member is not None
+                and (
+                    prior_member is None
+                    or live_member.usage.total_tokens >= prior_member.usage.total_tokens
+                )
+                else prior_member
+            )
             if matched is None:
                 if self.cached_usage_summary is not None:
                     self.notify_usage_listeners(self.cached_usage_summary)
@@ -550,11 +557,6 @@ class BaseWorkflow(ABC):
                         else 0
                     ),
                 )
-                if matched.subscription_windows and (
-                    prior_member is None
-                    or matched.subscription_windows != prior_member.subscription_windows
-                ):
-                    self.persist_usage_coalesced(updated_idle)
                 self.cached_usage_summary = updated_idle
                 self.notify_usage_listeners(updated_idle)
                 return
@@ -1417,9 +1419,6 @@ class BaseWorkflow(ABC):
                 self.cache_directory.mkdir(parents=True, exist_ok=True)
         if self.resume:
             self.ensure_node_usage_loaded()
-        quota_monitor = QuotaMonitor()
-        if self.parent_usage_listener is None:
-            quota_monitor.start(self.session_directory)
         try:
             async with self.subflow_tasks:
                 try:
@@ -1443,7 +1442,6 @@ class BaseWorkflow(ABC):
             raise
         finally:
             self.shutting_down = True
-            await quota_monitor.close()
             self.flush_pending_usage()
             final_paused = failed or outcome == WorkflowState.STOPPED or bool(self.stop_reason)
             if final_paused:

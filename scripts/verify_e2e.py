@@ -94,6 +94,7 @@ async def verify_end_to_end(
     await verify_multi_gpu_experimenter_dispatch()
     await verify_experiment_recovery()
     await verify_scalable_pool_usage_and_reporting()
+    await verify_budget_account_quota()
     await verify_checker_pool_and_subagents()
     await verify_directory_workflow_and_live_switching()
 
@@ -15836,6 +15837,115 @@ async def verify_directory_workflow_and_live_switching() -> None:
             )
 
 
+async def verify_budget_account_quota() -> None:
+    """Exercise native reports, the budget panel's private cache and concurrent viewers."""
+    from forersi.agent_runtimes.account_profiles import account_key
+    from forersi.agent_runtimes.pi.quota import parse_balances
+    from forersi.agent_runtimes.quota_monitor import (
+        AccountQuota,
+        parse_account_windows,
+        refresh_account,
+    )
+    from forersi.config import user_state_dir
+    from forersi.ui.tui.work_progress.budget_specs import format_account_quota
+    from forersi.utils.paths import try_lock_file_nonblocking, unlock_file, write_private_text
+
+    with tempfile.TemporaryDirectory() as tmp:
+        home = Path(tmp).resolve()
+        record = home / "runtime" / "workflow.json"
+        session = {"state": "running", "session_name": home.name, "working_directory": str(home)}
+        write_private_text(record, json.dumps(session))
+        previous = {name: os.environ.get(name) for name in ("CODEX_HOME", "XDG_STATE_HOME")}
+        os.environ["CODEX_HOME"] = os.environ["XDG_STATE_HOME"] = str(home)
+        try:
+            write_private_text(
+                home / "auth.json", json.dumps({"tokens": {"access_token": "test-login"}})
+            )
+            rows = parse_account_windows(
+                "codex",
+                {
+                    "rateLimits": {
+                        "secondary": {
+                            "windowDurationMins": 10080,
+                            "usedPercent": 28,
+                            "resetsAt": True,
+                        }
+                    }
+                },
+            )
+            cache = user_state_dir() / "subscription_quota" / "codex.json"
+            initial = AccountQuota(
+                account=account_key("codex"), checked=time.time() - 1, readings=rows
+            )
+            write_private_text(cache, initial.model_dump_json())
+            checking = asyncio.Event()
+            cached = await refresh_account(home, "codex", on_checking=checking.set)
+            if (
+                cached != initial
+                or checking.is_set()
+                or "7天  剩余 72%" not in format_account_quota(cached, is_zh=True)
+            ):
+                raise AssertionError("Opening the panel did not reuse the cached weekly window.")
+
+            # A second viewer holds the writer lock while a manual refresh arrives.
+            with cache.with_suffix(".lock").open("a+b") as handle:
+                if not try_lock_file_nonblocking(handle):
+                    raise AssertionError("Unexpected contention on the isolated quota cache.")
+                try:
+                    refresh = asyncio.create_task(
+                        refresh_account(
+                            home, "codex", requested=time.time(), on_checking=checking.set
+                        )
+                    )
+                    await asyncio.wait_for(checking.wait(), 5)
+                    await asyncio.sleep(0.2)
+                    if refresh.done():
+                        raise AssertionError("Manual refresh returned stale data while locked.")
+                    fresh = initial.model_copy(update={"checked": time.time(), "readings": []})
+                    write_private_text(cache, fresh.model_dump_json())
+                finally:
+                    unlock_file(handle)
+            if await asyncio.wait_for(refresh, 5) != fresh:
+                raise AssertionError("Manual refresh missed the other viewer's new result.")
+            write_private_text(record, json.dumps({**session, "state": "completed"}))
+            if await refresh_account(home, "codex") is not None:
+                raise AssertionError("An archived session displayed the local account.")
+        finally:
+            for name, value in previous.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+
+    buckets = [
+        {
+            "id": "gemini-weekly",
+            "window": "weekly",
+            "remaining_fraction": 0.25,
+            "reset_time": "2099-01-01",
+        }
+    ]
+    agy = parse_account_windows(
+        "antigravity",
+        {"status": "SUCCESS", "command": {"data": {"groups": [{"buckets": buckets}]}}},
+    )
+    limits = [{"kind": "session", "percent": 90, "resets_at": "2099-01-01T10:00:00"}]
+    claude = parse_account_windows("claude", {"usage_report": {"rate_limits": {"limits": limits}}})
+    if [(row.remaining, row.resets_at) for row in agy + claude] != [(25, None), (10, None)]:
+        raise AssertionError("An ambiguous reset time must not hide the remaining percentage.")
+    balances = parse_balances(
+        "deepseek", {"balance_infos": [{"total_balance": "2.17", "currency": "CNY"}]}
+    )
+    balances += parse_balances("openrouter", {"data": {"limit_remaining": 0}})
+    balances += parse_balances("moonshotai", {"data": {"available_balance": 1.25}})
+    if balances != [
+        ("deepseek", 2.17, "CNY"),
+        ("openrouter/key", 0, "USD"),
+        ("moonshotai", 1.25, "USD"),
+    ]:
+        raise AssertionError("Public API balances lost a zero limit or changed currency.")
+
+
 async def verify_scalable_pool_usage_and_reporting() -> None:
     """Verify SQLite WAL + RAM cache coherence, multi-transcript usage, chart caching, and frontier briefs."""
     from forersi.agent_runtimes.usage import (
@@ -16788,393 +16898,7 @@ async def verify_scalable_pool_usage_and_reporting() -> None:
             agy_single_2 = collect_single_member_usage(
                 sess, workgroup="explorers", agent="explorer-3", harness="agy"
             )
-            # A quota-only update can arrive after the last billable call. An older subagent
-            # record must not replace it, and a reset cannot imply a full subscription.
-            from forersi.agent_runtimes.usage import (
-                read_fast_initial_session_usage,
-                save_session_usage,
-            )
-            from forersi.ui.tui.work_progress.budget_specs import format_subscription_quota
-            from forersi.workflow_runtimes.session_monitor import build_monitored_session_context
-
-            now = int(time.time())
-            for rollout, age, used in ((codex_member_rollout, 2, 25.5), (codex_sub_rollout, 3, 90)):
-                with rollout.open("a", encoding="utf-8") as stream:
-                    event = {
-                        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - age)),
-                        "type": "event_msg",
-                        "payload": {
-                            "type": "token_count",
-                            "info": None,
-                            "rate_limits": {
-                                "limit_id": "codex",
-                                "primary": {
-                                    "used_percent": used,
-                                    "window_minutes": 300,
-                                    "resets_at": now + 3600,
-                                },
-                                "secondary": {
-                                    "used_percent": 100,
-                                    "window_minutes": 10080,
-                                    "resets_at": now - 1,
-                                },
-                            },
-                        },
-                    }
-                    stream.write(json.dumps(event) + "\n")
             full_usage = collect_session_usage(sess)
-            save_session_usage(sess, full_usage)
-            restored = read_fast_initial_session_usage(sess)
-            context = build_monitored_session_context(sess.parent, sess.name)
-            if restored is None or context is None:
-                raise AssertionError("Expected saved usage and monitored session context.")
-            readings = context["usage"]["subscription_windows"]
-            if (
-                len(readings) != 2
-                or readings[0]["remaining_percent"] != 74.5
-                or readings[1]["remaining_percent"] is not None
-                or restored.subscription_windows != full_usage.subscription_windows
-                or "5h 74.5% left" not in format_subscription_quota(restored, is_zh=False)
-                or "7d 已过期" not in format_subscription_quota(restored, is_zh=True)
-            ):
-                raise AssertionError(f"Unexpected subscription observations: {readings!r}")
-
-            # Current account readings override only their own provider's transcript.
-            from forersi.agent_runtimes.subscription_quota import parse_account_windows
-
-            pi_events = {
-                "forersi-quota": {
-                    "limit_id": "openai-codex",
-                    "primary": {"window_minutes": 300, "used_percent": 23},
-                },
-                "forersi-rate-limits": {
-                    "provider": "future-provider",
-                    "model": "demo",
-                    "counters": {
-                        "requests": {"remaining": 0, "resets_at": now + 3600},
-                        "tokens": {"remaining": 42, "resets_at": now - 1},
-                        "input-tokens": {"remaining": True},
-                    },
-                },
-            }
-            with (pi_member / "session.jsonl").open("a", encoding="utf-8") as stream:
-                for event_type, data in pi_events.items():
-                    pi_event = {
-                        "type": "custom",
-                        "customType": event_type,
-                        "timestamp": event["timestamp"],
-                        "data": data,
-                    }
-                    stream.write(json.dumps(pi_event) + "\n")
-            with_pi = collect_session_usage(sess)
-            codex_limits = {
-                "primary": {"usedPercent": 0, "windowDurationMins": 300},
-                "secondary": {"usedPercent": True, "windowDurationMins": 10080},
-            }
-            buckets = [
-                {"id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0.2718},
-                {"id": "3p-5h", "window": "5h", "remaining_fraction": 0},
-                {"id": "invalid", "window": "5h", "remaining_fraction": 20},
-            ]
-            claude_limits = [
-                {
-                    "kind": "weekly_scoped",
-                    "scope": {"model": {"display_name": "Sonnet"}},
-                    "percent": 10,
-                    "resets_at": "2099-12-03T10:00:00Z",
-                }
-            ]
-            live = (
-                parse_account_windows(
-                    "codex", {"rateLimitsByLimitId": {"codex": codex_limits}}, now
-                )
-                + parse_account_windows(
-                    "antigravity",
-                    {"status": "SUCCESS", "command": {"data": {"groups": [{"buckets": buckets}]}}},
-                    now,
-                )
-                + parse_account_windows(
-                    "claude", {"usage_report": {"rate_limits": {"limits": claude_limits}}}, now
-                )
-            )
-            view = format_subscription_quota(with_pi, is_zh=False, accounts=live)
-            if (
-                len(live) != 4
-                or with_pi.total != restored.total
-                or "74.5%" in view
-                or not all(
-                    label in view
-                    for label in (
-                        "codex  5h 100% left",
-                        "Gemini  7d 27.18% left",
-                        "Claude/GPT  5h 0% left",
-                        "claude/Sonnet  7d 90% left",
-                        "pi/openai-codex  5h 77% left",
-                        "current account checked",
-                        "session observed",
-                    )
-                )
-            ):
-                raise AssertionError(f"Unexpected live quota view: {view!r}")
-
-            # Every Pi account endpoint has a representative native reading. Check the
-            # combined view, cache and Watchdog, including mixed currency and short limits.
-            from forersi.agent_runtimes.pi.quota import ENDPOINTS
-            from forersi.agent_runtimes.pi.quota_formats import parse_pi_quota
-            from forersi.agent_runtimes.usage_store import QuotaObservation
-
-            reports = {
-                "radius": {"currency": "USD", "balance": {"credit_balance": 20, "available": 15}},
-                "openrouter": {"data": {"limit_remaining": 0}},
-                "vercel-ai-gateway": {"balance": "3.05"},
-                "deepseek": {
-                    "balance_infos": [
-                        {"currency": "CNY", "total_balance": "18.65"},
-                        {"currency": "USD", "total_balance": "0.05"},
-                        {"currency": "USD", "total_balance": "NaN"},
-                    ]
-                },
-                "opencode-go": {"usage": {"rolling": {"percent": 70}, "monthly": {"percent": 20}}},
-                "kimi-coding": {"usage": {"limit": "100", "used": "96"}},
-                "anthropic": {"five_hour": {"utilization": 80}},
-                "openai-codex": {
-                    "rate_limit": {
-                        "primary_window": {"used_percent": 28, "limit_window_seconds": 604800}
-                    }
-                },
-                "google-ai-ultra": {"remainingPercentage": 13},
-                "github-copilot": {
-                    "quota_snapshots": {
-                        "premium_interactions": {"percent_remaining": 45},
-                        "chat": {"unlimited": True, "percent_remaining": 0},
-                    }
-                },
-                "xiaomi": {
-                    "balance_infos": [
-                        {"currency": "CNY", "total_available": "5.55", "frozen_balance": "1.20"}
-                    ]
-                },
-            }
-            for region in ("", "-cn"):
-                reports["moonshotai" + region] = {"data": {"available_balance": 20}}
-                reports["minimax" + region] = {
-                    "model_remains": [
-                        {"model_name": "M2", "current_interval_remaining_percent": 31}
-                    ]
-                }
-                reports["zai" + ("-coding-cn" if region else "")] = {
-                    "data": {
-                        "limits": [
-                            {
-                                "type": "TOKENS_LIMIT",
-                                "unit": 3,
-                                "number": 5,
-                                "percentage": 2,
-                                "nextResetTime": (now + 3600) * 1000,
-                            }
-                        ]
-                    }
-                }
-            for region in ("ams", "sgp", "cn"):
-                reports["xiaomi-token-plan-" + region] = {"quota": {"remaining_credits": 4321}}
-            account_readings = tuple(
-                meter
-                for provider, report in reports.items()
-                for meter in parse_pi_quota(provider, report, now)
-            )
-            if set(reports) != set(ENDPOINTS) or len(account_readings) != len(ENDPOINTS) + 2:
-                raise AssertionError("Missing or duplicated Pi provider meters.")
-            cached = QuotaObservation.read_saved([meter.model_dump() for meter in account_readings])
-            quota_view = format_subscription_quota(with_pi, is_zh=False, accounts=cached)
-            if "77% left" in quota_view or not all(
-                label in quota_view
-                for label in (
-                    "pi/openai-codex  7d 72% left",
-                    "pi/openrouter  key allowance 0 USD left",
-                    "pi/deepseek  balance 18.65 CNY left",
-                    "pi/deepseek  balance 0.05 USD left",
-                    "pi/radius  organization balance 15 USD left",
-                    "pi/xiaomi  balance 4.35 CNY left",
-                    "pi/kimi-coding  7d 4% left",
-                    "pi/opencode-go/monthly  plan 80% left",
-                    "pi/future-provider.demo  rate limit 0 requests left",
-                    "rate limit expired, quota unknown",
-                )
-            ):
-                raise AssertionError(
-                    f"Unexpected Pi account and throughput readings: {quota_view!r}"
-                )
-            # Match subscriptions by seat and meter, preserving distinct periods and histories.
-            from base64 import urlsafe_b64encode
-
-            from forersi.agent_runtimes.quota_monitor import QuotaMonitor, account_key
-            from forersi.agent_runtimes.quota_pools import (
-                AccountSnapshot,
-                account_owner,
-                codex_owner,
-                quota_pools,
-            )
-
-            claims = {
-                "https://api.openai.com/auth": {
-                    "chatgpt_account_id": "workspace",
-                    "chatgpt_user_id": "member",
-                }
-            }
-            encoded = urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
-            token = f"header.{encoded}.signature"
-            seat = codex_owner("workspace", token)
-            member = account_owner("claude", "organization", "member")
-            owners = {
-                "codex": seat,
-                "pi.openai-codex": seat,
-                "claude": member,
-                "pi.anthropic": member,
-            }
-            weekly = parse_account_windows(
-                "codex",
-                {"rateLimits": {"primary": {"usedPercent": 40, "windowDurationMins": 10080}}},
-                now - 2,
-            )
-            sonnet = parse_pi_quota("anthropic", {"seven_day_sonnet": {"utilization": 12}}, now - 1)
-            combined = live + weekly + cached + sonnet
-            shared = format_subscription_quota(
-                with_pi, is_zh=False, accounts=combined, owners=owners
-            )
-            if (
-                not seat
-                or codex_owner("other", token)
-                or shared.count("Shared pool") != 2
-                or "60% left" in shared
-                or "88% left" in shared
-                or "77% left" in shared
-                or not all(
-                    label in shared
-                    for label in (
-                        "Codex + Pi/openai-codex  7d 72% left",
-                        "Pi checked",
-                        "Claude Code + Pi/anthropic (Sonnet)  7d 90% left",
-                        "Claude Code checked",
-                        "codex  5h 100% left",
-                        "pi/anthropic  5h 20% left",
-                        "Claude/GPT  5h 0% left",
-                        "pi/deepseek  balance 18.65 CNY left",
-                    )
-                )
-            ):
-                raise AssertionError(f"Unexpected shared quota view: {shared!r}")
-            # Opaque logins in one workspace cannot share a cache or claim a verified seat.
-            home = Path(tmp) / "quota-profiles"
-            home.mkdir()
-            original_home = os.environ.get("CODEX_HOME")
-            os.environ["CODEX_HOME"] = str(home)
-            keys = []
-            try:
-                for access in ("opaque-one", "opaque-two", token):
-                    (home / "auth.json").write_text(
-                        json.dumps({"tokens": {"account_id": "workspace", "access_token": access}}),
-                        encoding="utf-8",
-                    )
-                    keys.append(account_key("codex"))
-            finally:
-                if original_home is None:
-                    os.environ.pop("CODEX_HOME", None)
-                else:
-                    os.environ["CODEX_HOME"] = original_home
-            viewer = QuotaMonitor()
-            viewer.readings["codex"] = AccountSnapshot(weekly, keys[0])
-            if not all(keys) or len(set(keys)) != 3 or keys[-1] != seat or viewer.owners:
-                raise AssertionError("Local login cache keys must be distinct from shared seats.")
-            separate = {
-                **owners,
-                "codex": account_owner("codex", "workspace", "other"),
-                "claude": account_owner("claude", "other", "member"),
-            }
-            conflict = tuple(item.model_copy(update={"resets_at": now + 3600}) for item in sonnet)
-            if (
-                len(quota_pools(combined, separate)) != len(combined)
-                or len(quota_pools(combined, {})) != len(combined)
-                or len(quota_pools(live + conflict, owners)) != len(live) + 1
-                or "共享额度池"
-                in format_subscription_quota(with_pi, is_zh=True, accounts=live, owners=owners)
-                or format_subscription_quota(
-                    with_pi, is_zh=True, accounts=combined, owners=owners
-                ).count("共享额度池")
-                != 2
-            ):
-                raise AssertionError(
-                    "Merged unrelated seats, conflicting periods or historical readings."
-                )
-            save_session_usage(sess, with_pi)
-            monitored = build_monitored_session_context(sess.parent, sess.name)
-            persisted = read_fast_initial_session_usage(sess)
-            if (
-                monitored is None
-                or persisted is None
-                or persisted.subscription_windows != with_pi.subscription_windows
-            ):
-                raise AssertionError("Pi response counters did not survive session reload.")
-            counters = monitored["usage"]["provider_amounts"]
-            if {item["unit"]: item["remaining"] for item in counters} != {
-                "requests": 0,
-                "tokens": None,
-            }:
-                raise AssertionError(f"Watchdog received invalid Pi counters: {counters!r}")
-
-            from forersi.agent_runtimes.pricing import ModelPricing
-
-            repriced = collect_session_usage(
-                sess, custom_pricing={"gpt-5.4": ModelPricing(input=0.0, output=0.0)}
-            )
-            if (
-                repriced.total.total_tokens != with_pi.total.total_tokens
-                or repriced.total.cost_usd >= with_pi.total.cost_usd
-            ):
-                raise AssertionError("Quota observations prevented live price corrections.")
-
-            # A quota-only child snapshot after archival must not erase previously rolled up spend.
-            from forersi.agent_runtimes.usage import TokenUsage, build_session_usage_summary
-
-            archived = Path(tmp) / "quota-archive"
-            member_path = (
-                archived / "runtime" / "harnesses" / "pi" / pi_member.name / "session.jsonl"
-            )
-            write_private_text(
-                member_path,
-                json.dumps({"message": {"role": "assistant", "usage": {"cost": {"total": 0.25}}}})
-                + "\n",
-            )
-            charged = collect_session_usage(archived)
-            save_session_usage(archived, charged)
-            write_private_text(member_path, json.dumps(pi_event) + "\n")
-            after_archive = collect_session_usage(archived)
-            if (
-                after_archive.total.cost_usd != 0.25
-                or after_archive.total.turns != 1
-                or not after_archive.subscription_windows
-            ):
-                raise AssertionError("Pi quota-only record replaced an archived provider charge.")
-
-            outer = Path(tmp) / "quota-parent"
-            child = outer / "subworkflows" / "observer"
-            write_private_text(child / "runtime" / "workflow.json", '{"state":"stopped"}')
-            save_session_usage(child, build_session_usage_summary([codex_single]))
-            save_session_usage(outer, collect_session_usage(outer))
-            quota_only = dc_replace(
-                codex_single,
-                usage=TokenUsage(),
-                by_model={},
-                subscription_windows=(*restored.subscription_windows, *live),
-            )
-            save_session_usage(child, build_session_usage_summary([quota_only]))
-            rolled = collect_session_usage(outer)
-            if (
-                rolled.total.total_tokens != codex_single.usage.total_tokens
-                or rolled.subscription_windows != restored.subscription_windows
-            ):
-                raise AssertionError(
-                    "Quota-only child update lost parent spend or subscription windows."
-                )
 
             # Verify `bind_agy_member_conversations` moves BOTH `.history-ids` and active `.id`
             # trees into `<session>/runtime/harnesses/agy/conversations/<member>/<uuid>/`, replaces
@@ -23162,18 +22886,6 @@ async def verify_outputs_and_tui(session_dir: Path) -> None:
                 "Expected lower-pane text selection in `Work progress` to extract text."
             )
 
-        from forersi.agent_runtimes.quota_pools import AccountSnapshot
-        from forersi.agent_runtimes.usage_store import SubscriptionWindow
-
-        # Keep a live provider reading present while visiting both views.
-        reading = SubscriptionWindow(
-            source="pi.example.account",
-            limit_id="example",
-            observed_at=time.time(),
-            window_minutes=300,
-            remaining_percent=37,
-        )
-        app.quota_monitor.readings["pi.example"] = AccountSnapshot((reading,))
         await app.action_show_cost()
         await pilot.pause()
         app.action_toggle_members()
@@ -23184,8 +22896,6 @@ async def verify_outputs_and_tui(session_dir: Path) -> None:
         if (
             app.details.tab != "cost-tab"
             or not app.details.members_expanded
-            or "pi/example" in cost_text
-            or "37% left" in cost_text
             or "$1.52 / $10.00" not in cost_text
             or "567K / 2.00M" not in cost_text
             or "/ 5m" not in cost_text
@@ -23218,10 +22928,6 @@ async def verify_outputs_and_tui(session_dir: Path) -> None:
 
         app.action_open_budget_settings()
         await pilot.pause()
-        quota_text = str(app.screen.query_one("#subscription-quota", Static).render())
-        if quota_text.count("pi/example  5h 37% left") != 1:
-            raise AssertionError("Expected the provider reading once in the budget panel.")
-        del app.quota_monitor.readings["pi.example"]
         modal_inputs = list(app.screen.query(TuiInput))
         modal_buttons = list(app.screen.query(TuiButton))
         if not modal_buttons or not modal_inputs:
@@ -23367,7 +23073,9 @@ async def verify_outputs_and_tui(session_dir: Path) -> None:
                 if "sk-acct-two" not in codex_auth.read_text(encoding="utf-8"):
                     raise AssertionError("The saved email button activated the wrong account.")
                 if app.screen.query_one(SavedProfileButton).profile.profile_id != p1.profile_id:
-                    raise AssertionError("Expected the previous account to be selectable immediately.")
+                    raise AssertionError(
+                        "Expected the previous account to be selectable immediately."
+                    )
                 await pilot.press("escape")
                 await pilot.pause()
             finally:
@@ -31540,6 +31248,8 @@ def run_in_isolated_sandbox(raw_args: list[str]) -> int:
                 "CODEX_HOME",
                 "CLAUDE_CONFIG_DIR",
                 "CLAUDE_CODE_OAUTH_TOKEN",
+                "FORERSI_CLAUDE_EXECUTABLE",
+                "ANTHROPIC_OAUTH_TOKEN",
                 "ANTHROPIC_AUTH_TOKEN",
                 "COPILOT_GITHUB_TOKEN",
             }:
