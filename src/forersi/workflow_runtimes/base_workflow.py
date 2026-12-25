@@ -2134,8 +2134,9 @@ class BaseWorkflow(ABC):
                     +-- True  --> run `before_replace()`, `discard_member(..., forget_saved_name=True)`,
                                   save checkpoint, publish states, return `True`
         """
-        if agent is not None:
-            await self.agent_scheduler.report_quota_exhausted(agent, reason=str(error))
+        reported_agent = error.agent or agent
+        if reported_agent is not None:
+            await self.agent_scheduler.report_quota_exhausted(reported_agent, reason=str(error))
         if sync_target_scheduler is not None:
             await sync_target_scheduler.sync_exhaustion_from(self.agent_scheduler)
         if not self.agent_scheduler.has_healthy_quota(

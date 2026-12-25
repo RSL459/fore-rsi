@@ -273,7 +273,12 @@ class ExperimentLeaseTable:
                 except (AgentKickedTurnError, AgentTransientTurnError):
                     await asyncio.sleep(0.5)
                 except AgentQuotaExhaustedError as quota_err:
-                    agent = await self.handle_experimenter_quota_failover(agent, quota_err)
+                    live_ag = (
+                        agent
+                        if (agent is not None and self._live_worker_agents.get(worker_index) is agent)
+                        else None
+                    )
+                    agent = await self.handle_experimenter_quota_failover(live_ag, quota_err)
                 except RuntimeError as rt_err:
                     if is_closed_runtime_turn_race(
                         rt_err,
@@ -320,13 +325,22 @@ class ExperimentLeaseTable:
                         worker_index < desired_workers
                         and self.workflow.agent_scheduler.has_healthy_quota((ExperimenterAgent,))
                     ):
-                        agent = await self.ensure_worker_agent(
-                            worker_index,
-                            workspace_id,
-                            agent,
-                            park_idle=True,
-                        )
-                        has_inbox = bool(agent.inbox)
+                        try:
+                            agent = await self.ensure_worker_agent(
+                                worker_index,
+                                workspace_id,
+                                agent,
+                                park_idle=True,
+                            )
+                            has_inbox = bool(agent.inbox)
+                        except AgentQuotaExhaustedError as quota_err:
+                            live_ag = self._live_worker_agents.get(worker_index)
+                            agent = await self.handle_experimenter_quota_failover(
+                                live_ag,
+                                quota_err,
+                            )
+                            has_inbox = False
+                            continue
                     else:
                         await self._retire_worker_agent_if_over_quota(worker_index, agent)
                         agent = None
@@ -459,7 +473,18 @@ class ExperimentLeaseTable:
                         except (AgentKickedTurnError, AgentTransientTurnError):
                             await asyncio.sleep(0.5)
                         except AgentQuotaExhaustedError as quota_err:
-                            agent = await self.handle_experimenter_quota_failover(agent, quota_err)
+                            live_ag = (
+                                agent
+                                if (
+                                    agent is not None
+                                    and self._live_worker_agents.get(worker_index) is agent
+                                )
+                                else None
+                            )
+                            agent = await self.handle_experimenter_quota_failover(
+                                live_ag,
+                                quota_err,
+                            )
                         except RuntimeError as rt_err:
                             if is_closed_runtime_turn_race(
                                 rt_err,
@@ -535,7 +560,13 @@ class ExperimentLeaseTable:
                 state = ExperimenterStep.RUN_EXPERIMENT
                 continue
 
-            agent = await self.ensure_worker_agent(worker_index, workspace_id, agent)
+            try:
+                agent = await self.ensure_worker_agent(worker_index, workspace_id, agent)
+            except AgentQuotaExhaustedError as quota_err:
+                live_ag = self._live_worker_agents.get(worker_index)
+                agent = await self.handle_experimenter_quota_failover(live_ag, quota_err)
+                state = ExperimenterStep.AWAIT_QUEUE
+                continue
             for adopted_eid in self.owned_lease_ids_for_worker(
                 worker_index,
                 agent,
@@ -2643,9 +2674,11 @@ class ExperimentLeaseTable:
                     return active
             elif active is not None and self._live_worker_agents.get(worker_index) is active:
                 self._live_worker_agents.pop(worker_index, None)
-            pending_handoff = self._pending_handoff_by_worker.pop(worker_index, None)
+            pending_handoff = self._pending_handoff_by_worker.get(worker_index)
             if handoff_from is None:
                 handoff_from = pending_handoff
+            elif handoff_from:
+                self._pending_handoff_by_worker[worker_index] = handoff_from
             saved_name = (
                 self.saved_agent_names[worker_index]
                 if (
@@ -2694,6 +2727,7 @@ class ExperimentLeaseTable:
             ):
                 if (adopted_lease := self.active_leases.get(adopted_eid)) is not None:
                     adopted_lease.owner = created.agent_name
+            self._pending_handoff_by_worker.pop(worker_index, None)
             if handoff_from:
                 rebind_pending_turn1_briefing(
                     self.workflow.workflow_runtime_directory,

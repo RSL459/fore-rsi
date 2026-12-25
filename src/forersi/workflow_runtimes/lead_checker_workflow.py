@@ -848,17 +848,30 @@ class LeadCheckerPoolWorkflow[
                         saved_cfg.skills,
                         saved_cfg.knowledge_bases,
                     )
-        return await self.agent_scheduler.create_agent(
-            agent_class=role_cls,
-            workgroup=group,
-            workflow=self,
-            workspace_id=workspace_id,
-            is_entry_agent=False,
-            saved_agent_name=effective_saved_name,
-            preferred_settings=pref_settings,
-            preferred_profile=pref_profile,
-            preferred_exclude_family=peer_family,
-        )
+        while True:
+            try:
+                return await self.agent_scheduler.create_agent(
+                    agent_class=role_cls,
+                    workgroup=group,
+                    workflow=self,
+                    workspace_id=workspace_id,
+                    is_entry_agent=False,
+                    saved_agent_name=effective_saved_name,
+                    preferred_settings=pref_settings,
+                    preferred_profile=pref_profile,
+                    preferred_exclude_family=peer_family,
+                )
+            except AgentQuotaExhaustedError as quota_error:
+                if await self.failover_exhausted_agent(
+                    quota_error,
+                    required_roles=(role_cls,),
+                ):
+                    effective_saved_name = group.saved_agent_names.get(
+                        role_cls.role_name,
+                        effective_saved_name,
+                    )
+                    continue
+                raise
 
     async def ensure_lead_member(self, workspace_id: str) -> LeadT:
         """Ensure one live quota-eligible `lead_role_cls` member in `lead_workgroup_name`."""

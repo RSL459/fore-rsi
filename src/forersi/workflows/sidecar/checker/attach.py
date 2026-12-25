@@ -440,8 +440,9 @@ class AttachedCheckerSidecar:
         sub_wf = await self.ensure_started()
         attempts = 0
         while True:
-            checker = await self.acquire_checker(author=author)
+            checker: CheckerAgent | None = None
             try:
+                checker = await self.acquire_checker(author=author)
                 result: T = await run_fn(checker)
                 return checker, result
             except AgentTransientTurnError:
@@ -450,23 +451,27 @@ class AttachedCheckerSidecar:
                     raise
                 await asyncio.sleep(2.0)
             except AgentQuotaExhaustedError as quota_err:
+                before_replace: Callable[[], None] | None = None
+                if checker is not None:
 
-                def assign_checker_successor(
-                    prior_name: str = checker.agent_name,
-                    checker_group: Workgroup = checker.workgroup,
-                ) -> None:
-                    next_name = checker_group.allocate_successor_member_name(prior_name)
-                    if next_name not in checker_group.saved_member_names:
-                        checker_group.saved_member_names.append(next_name)
-                    if sub_wf.checkpoint.checker_name == prior_name:
-                        sub_wf.checkpoint.checker_name = next_name
+                    def assign_checker_successor(
+                        prior_name: str = checker.agent_name,
+                        checker_group: Workgroup = checker.workgroup,
+                    ) -> None:
+                        next_name = checker_group.allocate_successor_member_name(prior_name)
+                        if next_name not in checker_group.saved_member_names:
+                            checker_group.saved_member_names.append(next_name)
+                        if sub_wf.checkpoint.checker_name == prior_name:
+                            sub_wf.checkpoint.checker_name = next_name
+
+                    before_replace = assign_checker_successor
 
                 if not await sub_wf.resolve_quota_exhaustion(
                     checker,
                     quota_err,
                     required_roles=(CheckerAgent,),
                     sync_target_scheduler=self.parent.agent_scheduler,
-                    before_replace=assign_checker_successor,
+                    before_replace=before_replace,
                 ):
                     raise
             except RuntimeError as rt_err:
@@ -477,12 +482,13 @@ class AttachedCheckerSidecar:
                         self.closing or sub_wf.shutting_down or sub_wf.stop_requested.is_set()
                     ),
                 ):
-                    if checker.agent_name in checker.workgroup.agents:
+                    if checker is not None and checker.agent_name in checker.workgroup.agents:
                         await checker.workgroup.discard_member(checker)
                     continue
                 raise
             finally:
-                await self.release_checker(checker)
+                if checker is not None:
+                    await self.release_checker(checker)
 
     def record_review_duration(
         self,

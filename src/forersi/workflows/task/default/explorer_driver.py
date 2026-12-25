@@ -412,7 +412,33 @@ class ExplorerPoolDriver:
                 slot.no_viable_direction_parked = False
                 self.workflow.save_checkpoint()
 
-            agent = await self.ensure_slot_agent(slot, workspace_id)
+            try:
+                agent = await self.ensure_slot_agent(slot, workspace_id)
+            except AgentQuotaExhaustedError as quota_err:
+                if quota_err.agent is not None:
+                    await self.workflow.agent_scheduler.report_quota_exhausted(
+                        quota_err.agent,
+                        reason=str(quota_err),
+                    )
+                locked_family = self._locked_slot_model_family(slot)
+                if self.workflow.agent_scheduler.has_healthy_role_quota(
+                    ExplorerAgent,
+                    required_family=locked_family,
+                ):
+                    self.workflow.save_checkpoint()
+                    self.workflow.publish_agent_states()
+                    continue
+                if slot.active_item_id is not None:
+                    slot.preserve_existing_drafts_once = True
+                if self.primary_study_owner_slot == slot.slot_index:
+                    self.primary_study_owner_slot = None
+                if self.baseline_claim_owner_slot == slot.slot_index:
+                    self.baseline_claim_owner_slot = None
+                self.workflow.save_checkpoint()
+                self.workflow.publish_agent_states()
+                if locked_family is not None and self._session_has_other_live_progress(slot):
+                    continue
+                raise
             agent.bound_slot = slot
             agent.record_draft_path = record_draft
             agent.spec_draft_path = spec_draft
