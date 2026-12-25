@@ -266,10 +266,20 @@ Browse the [Documentation Index](docs/README.md) or jump straight to a guide:
 - WeChat Group: Scan the QR code below to join the ForeRSI WeChat community group.
 - Issues and Showcase: File bug reports, workflow proposals, or reproducible benchmarks via [GitHub Issues](https://github.com/shiweijiezero/fore-rsi/issues/new/choose).
 - Release history: Read [CHANGELOG.md](CHANGELOG.md) for version updates.
-- Contributing and policies: Read [CONTRIBUTING.md](CONTRIBUTING.md), [Code of Conduct](CODE_OF_CONDUCT.md), and [Security Policy](SECURITY.md). Thanks to all [contributors](https://github.com/shiweijiezero/fore-rsi/graphs/contributors).
+- Contributing and policies: Read [CONTRIBUTING.md](CONTRIBUTING.md), [Code of Conduct](CODE_OF_CONDUCT.md), and [Security Policy](SECURITY.md).
 
 <p align="center">
   <img src="docs/assets/wechat-group.png" alt="ForeRSI WeChat community group QR code" width="220">
+</p>
+
+### Contributors
+
+Thank you to everyone who has contributed code, workflows, issue reports, reproducible benchmarks, and documentation to ForeRSI. Every pull request helps make autonomous agent teams sharper and more reliable for the community.
+
+<p align="center">
+  <a href="https://github.com/shiweijiezero/fore-rsi/graphs/contributors">
+    <img src="https://contrib.rocks/image?repo=shiweijiezero/fore-rsi" alt="ForeRSI contributors">
+  </a>
 </p>
 
 ## Citation

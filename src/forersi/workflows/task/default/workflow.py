@@ -653,23 +653,7 @@ class TaskDefaultWorkflow(TaskPoolWorkflow):
 
     def ensure_worker_pool_capacity(self) -> None:
         """Align `ExplorerSlot` and `Experimenter` worker coroutines with current authorized capacities."""
-        authorized_explorers = self.authorized_explorer_slots()
-        active_bound_max = max(
-            (s.slot_index + 1 for s in self.explorers.slots if s.active_item_id is not None),
-            default=0,
-        )
-        max_explorers = max(authorized_explorers, active_bound_max, 1)
-        while len(self.explorers.slots) > max_explorers:
-            tail_slot = self.explorers.slots[-1]
-            if (
-                tail_slot.active_item_id is not None
-                or tail_slot.agent is not None
-                or self.explorers.primary_study_owner_slot == tail_slot.slot_index
-                or self.explorers.baseline_claim_owner_slot == tail_slot.slot_index
-            ):
-                break
-            self.explorers.slots.pop()
-        self.explorers.ensure_slot_capacity(max_explorers)
+        self.explorers.ensure_slot_capacity(self.authorized_explorer_slots())
         self.experiments.ensure_worker_capacity(self.authorized_experimenter_slots())
 
     def should_stop_execution(self) -> bool:
@@ -1515,6 +1499,7 @@ class TaskDefaultWorkflow(TaskPoolWorkflow):
                 "last_infra_frontier_id": self.experiments.last_infra_frontier_id,
                 "proactive_infra_ready": self.experiments.proactive_infra_ready,
                 "explorer_pool_slots": self.explorers.snapshot_slot_checkpoints(),
+                "queued_experiments": self.experiments.snapshot_queue(),
                 "interrupted_runs": self.experiments.snapshot_interrupted_runs(),
                 "pending_agent_inboxes": self.workgroups.snapshot_pending_inboxes(),
                 "retired_records": retired_records,
@@ -1560,13 +1545,16 @@ class TaskDefaultWorkflow(TaskPoolWorkflow):
         cleaned = [d.strip() for d in directions if d and d.strip()]
         if not cleaned:
             return
+        claimed = {
+            s.suggested_direction
+            for s in tuple(self.explorers.slots)
+            if s.active_item_id is None and s.suggested_direction
+        }
         for direction in cleaned:
-            if direction not in self.checkpoint.requested_directions:
+            if direction not in claimed and direction not in self.checkpoint.requested_directions:
                 self.checkpoint.requested_directions.append(direction)
-        for slot in tuple(self.explorers.slots):
-            slot.no_viable_direction_parked = False
         _ = source_summary
-        self.explorers.wake_all()
+        self.explorers.wake_all(reconsider_parked=False)
 
     async def apply_coordinator_closeout_verdict(
         self,
@@ -1649,7 +1637,6 @@ class TaskDefaultWorkflow(TaskPoolWorkflow):
             f"Hold off on closing out `#{cid or '?'}` — items still open:\n{summary}",
             sender="coordinator",
         )
-        self.explorers.wake_all()
         self.save_checkpoint()
         return {"approved": False, "candidate_id": cid, "followup_directions": cleaned_dirs}
 
@@ -1721,7 +1708,7 @@ class TaskDefaultWorkflow(TaskPoolWorkflow):
         _ = sender
         if not notice.strip() or self.shutting_down:
             return []
-        self.explorers.wake_all()
+        self.explorers.wake_all(reconsider_parked=False)
         self.save_checkpoint()
         return []
 

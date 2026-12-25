@@ -383,7 +383,7 @@ forersi resume --session /data/runs/sglang-round1
 
 会话启动后无需等整轮跑完，随时切到 Coordinator 对话窗用日常语言下达指令即可调整方向或资源：
 
-- 调整探索方向：通知 Coordinator 停掉低收益分支、补充新的技术线索，或开关弹性并发槽位。
+- 调整探索方向：通知 Coordinator 停掉低收益分支、补充新的技术线索（空闲的 Explorer 会按序接手），或开关弹性并发槽位。
 - 热更新预算与团队规模：在 `Work progress` 按 `b` 打开账号与预算面板，可在不中断在跑成员的前提下修改时长、Token 与美元上限、各后端分项限额、角色并发数与模型，也可直接在聊天窗让 Coordinator 修改。
 - 异常巡检与按需子工作流：内置 Watchdog 在运行平稳时保持零 Token 休眠，仅在捕获物理进度异常时唤醒，核对代码差异与退出码、向健康槽位同步新事实、秒级打断跑偏回合并用干净交接书重开，以及修正无效测量记录；节点突破经验则在晋升时由 Checker 一并核验入库。你也可以随时用 `sidecar-watchdog` 搭配 `--reference` 在外部对任意会话做体检，或单独运行 `sidecar-knowledge` 整理知识库。
 

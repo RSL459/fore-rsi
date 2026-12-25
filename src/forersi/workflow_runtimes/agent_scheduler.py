@@ -1463,6 +1463,22 @@ class AgentScheduler:
     # Capacity planning and idle workgroup retirement selection
     # ------------------------------------------------------------------
 
+    def has_configured_role_family(self, role: type[BaseAgent], family: str) -> bool:
+        """Return whether `role`'s declared quotas include any nonzero allocation in `family`."""
+        base_role_quotas = (
+            self._declared_quotas[role]
+            if role in self._declared_quotas
+            else self.quotas.get(role, {})
+        )
+        return any(
+            (limit == "unlimited" or limit > 0)
+            and (
+                (settings[0] == "pi" and settings[1] is None)
+                or infer_model_family(settings[0], settings[1]) == family
+            )
+            for settings, limit in tuple(base_role_quotas.items())
+        )
+
     def has_healthy_role_quota(
         self,
         role: type[BaseAgent],

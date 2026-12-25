@@ -14,7 +14,7 @@ import re
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from forersi.agent_runtimes.usage_store import decode_member_entry
 from forersi.config import WorkflowConfig
@@ -66,6 +66,7 @@ class ExplorerSlotCheckpoint(BaseModel):
     explorer_name: str
     step_state: str = "select_direction"
     item_id: str | None = None
+    suggested_direction: str | None = None
     prose_fix_used: bool = False
     dormant: bool = False
     latest_working_mode_reflection: str = ""
@@ -119,6 +120,7 @@ class TaskDefaultWorkflowCheckpoint(BaseModel):
     experiment_resource_units: dict[str, str] = Field(default_factory=dict)
     experiment_resource_units_revision: int = 0
     explorer_pool_slots: list[ExplorerSlotCheckpoint] = Field(default_factory=list)
+    queued_experiments: list[tuple[str, EvaluationMode]] = Field(default_factory=list)
     interrupted_runs: dict[str, InterruptedRunCheckpoint] = Field(default_factory=dict)
     pending_agent_inboxes: dict[str, list[InboxNoticeCheckpoint]] = Field(default_factory=dict)
     retired_records: dict[str, list[str]] = Field(default_factory=dict)
@@ -129,6 +131,26 @@ class TaskDefaultWorkflowCheckpoint(BaseModel):
     pending_closeout_is_finish: bool = False
     coordinator_decision_log: list[str] = Field(default_factory=list)
     coordinator_open_watchpoints: list[str] = Field(default_factory=list)
+
+    @field_validator("queued_experiments", mode="before")
+    @classmethod
+    def _normalize_queued_experiments(cls, value: object) -> object:
+        if not isinstance(value, list):
+            return value
+        normalized: list[object] = []
+        for entry in value:
+            if isinstance(entry, str):
+                cleaned = entry.strip()
+                if cleaned:
+                    normalized.append((cleaned, "full"))
+            elif isinstance(entry, (list, tuple)) and len(entry) == 2:
+                eid = str(entry[0]).strip()
+                mode = entry[1] if entry[1] in ("screen", "full") else "full"
+                if eid:
+                    normalized.append((eid, mode))
+            else:
+                normalized.append(entry)
+        return normalized
 
 
 def checkpoint_file_path(session_directory: Path) -> Path:

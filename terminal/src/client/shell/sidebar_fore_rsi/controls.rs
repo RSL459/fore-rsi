@@ -64,6 +64,7 @@ pub(in crate::client::shell) struct ForeRsiControlBar<'a> {
     pub(in crate::client::shell) can_resume: bool,
     pub(in crate::client::shell) can_pause: bool,
     pub(in crate::client::shell) can_finish: bool,
+    pub(in crate::client::shell) stopping_status: Option<bool>,
 }
 
 /// Return whether the shared ForeRSI UI language preference is set to Chinese (`"zh"`).
@@ -162,7 +163,7 @@ pub(in crate::client::shell) fn has_workflow_agent_panes(snapshot: &ClientShellS
 /// Return whether any workflow-managed pane owns a live agent in an active execution state.
 pub(in crate::client::shell) fn has_active_workflow_agents(snapshot: &ClientShellSnapshot) -> bool {
     match workflow_status_token(snapshot) {
-        Some("running") => return true,
+        Some("running" | "pausing" | "stopping") => return true,
         Some(
             "paused" | "stopped" | "stopped_budget" | "stopped_deadline" | "stopped_condition"
             | "completed" | "failed" | "interrupted",
@@ -207,14 +208,25 @@ pub(in crate::client::shell) fn session_controls(
     let can_resume = progress_flag(pane, CAN_RESUME_TOKEN);
     let can_pause = progress_flag(pane, CAN_PAUSE_TOKEN);
     let can_finish = progress_flag(pane, CAN_FINISH_TOKEN);
+    let stopping_status = match token(&pane.tokens, WORKFLOW_STATUS_TOKEN) {
+        Some("pausing") => Some(false),
+        Some("stopping") => Some(true),
+        _ => None,
+    };
     if !can_resume {
         RESUMING_SESSION.with(|slot| {
             *slot.borrow_mut() = None;
         });
     }
-    if !can_pause && !can_finish {
+    if !can_pause && !can_finish && stopping_status.is_none() {
         STOPPING_SESSION.with(|slot| {
             *slot.borrow_mut() = None;
+        });
+    } else if can_resume && stopping_status.is_none() {
+        STOPPING_SESSION.with(|slot| {
+            if matches!(slot.borrow().as_ref(), Some((_, false, _))) {
+                *slot.borrow_mut() = None;
+            }
         });
     }
     if !can_finish {
@@ -222,7 +234,7 @@ pub(in crate::client::shell) fn session_controls(
             *slot.borrow_mut() = None;
         });
     }
-    if !can_resume && !can_pause && !can_finish {
+    if !can_resume && !can_pause && !can_finish && stopping_status.is_none() {
         return None;
     }
     Some(ForeRsiControlBar {
@@ -230,6 +242,7 @@ pub(in crate::client::shell) fn session_controls(
         can_resume,
         can_pause,
         can_finish,
+        stopping_status,
     })
 }
 

@@ -867,6 +867,18 @@ fn render_fore_rsi_workflow_status(
             config.palette.green,
             None,
         ),
+        "pausing" => (
+            "||",
+            if is_zh { "暂停中…" } else { "Pausing…" },
+            config.palette.yellow,
+            None,
+        ),
+        "stopping" => (
+            "■",
+            if is_zh { "终止中…" } else { "Stopping…" },
+            config.palette.red,
+            None,
+        ),
         "paused" => (
             "||",
             if is_zh { "已暂停" } else { "Paused" },
@@ -1244,7 +1256,10 @@ fn render_fore_rsi_control_bar(
         );
         return;
     }
-    if let Some(finishing) = session_stopping_mode(ctrl.session_dir.as_ref()) {
+    if let Some(finishing) = ctrl
+        .stopping_status
+        .or_else(|| session_stopping_mode(ctrl.session_dir.as_ref()))
+    {
         let raw_label = match (finishing, is_zh) {
             (true, true) => FINISHING_LABEL_ZH,
             (true, false) => FINISHING_LABEL,

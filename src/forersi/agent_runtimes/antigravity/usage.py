@@ -26,6 +26,7 @@ from forersi.agent_runtimes.usage_store import (
     encode_member_stem,
     infer_role_name,
     lookup_cached_member,
+    read_binding_text_strict,
     stat_sig,
     store_cached_member,
     update_incremental_jsonl_ledger,
@@ -239,16 +240,20 @@ def collect_agy_members(
         return []
 
     agy_sig = build_agy_dir_signature(agy_dir)
-    agy_cache_key = (agy_dir, agy_sig, role_sig, pricing_sig)
-    with JSONL_CACHE_LOCK:
-        if (cached_agy := AGY_SESSION_USAGE_CACHE.get(agy_cache_key)) is not None:
-            AGY_SESSION_USAGE_CACHE.move_to_end(agy_cache_key)
-            return list(cached_agy)
+    agy_cache_key = (agy_dir, agy_sig, role_sig, pricing_sig) if agy_sig is not None else None
+    if agy_cache_key is not None:
+        with JSONL_CACHE_LOCK:
+            if (cached_agy := AGY_SESSION_USAGE_CACHE.get(agy_cache_key)) is not None:
+                AGY_SESSION_USAGE_CACHE.move_to_end(agy_cache_key)
+                return list(cached_agy)
 
     discovered: dict[tuple[str, str], str] = {}
-    for entry in agy_dir.iterdir():
-        if not entry.is_file():
-            continue
+    had_lock_deferral = agy_sig is None
+    try:
+        entries = list(agy_dir.iterdir())
+    except OSError:
+        return []
+    for entry in entries:
         parsed = decode_member_entry(entry.name)
         if parsed is None or parsed[2] is None:
             continue
@@ -259,7 +264,7 @@ def collect_agy_members(
 
     results: list[MemberUsage] = []
     for (workgroup, agent), stem in sorted(discovered.items()):
-        built = collect_single_agy_member(
+        built, deferred = _collect_agy_member_with_status(
             agy_dir,
             stem,
             workgroup,
@@ -268,14 +273,17 @@ def collect_agy_members(
             pricing_overrides,
             pricing_sig=pricing_sig,
         )
+        if deferred:
+            had_lock_deferral = True
         if built is not None:
             results.append(built)
 
-    with JSONL_CACHE_LOCK:
-        AGY_SESSION_USAGE_CACHE[agy_cache_key] = tuple(results)
-        AGY_SESSION_USAGE_CACHE.move_to_end(agy_cache_key)
-        while len(AGY_SESSION_USAGE_CACHE) > 256:
-            AGY_SESSION_USAGE_CACHE.popitem(last=False)
+    if agy_cache_key is not None and not had_lock_deferral:
+        with JSONL_CACHE_LOCK:
+            AGY_SESSION_USAGE_CACHE[agy_cache_key] = tuple(results)
+            AGY_SESSION_USAGE_CACHE.move_to_end(agy_cache_key)
+            while len(AGY_SESSION_USAGE_CACHE) > 256:
+                AGY_SESSION_USAGE_CACHE.popitem(last=False)
     return results
 
 
@@ -290,52 +298,82 @@ def collect_single_agy_member(
     pricing_sig: tuple[tuple[str, ModelPricing], ...] = (),
 ) -> MemberUsage | None:
     """Scan archived and active transcripts for one Antigravity member in O(1) fleet time."""
+    built, _ = _collect_agy_member_with_status(
+        agy_dir,
+        member_stem,
+        workgroup,
+        agent,
+        role_lookup,
+        pricing_overrides,
+        pricing_sig=pricing_sig,
+    )
+    return built
+
+
+def _collect_agy_member_with_status(
+    agy_dir: Path,
+    member_stem: str,
+    workgroup: str,
+    agent: str,
+    role_lookup: Mapping[str, str],
+    pricing_overrides: Mapping[str, ModelPricing],
+    *,
+    pricing_sig: tuple[tuple[str, ModelPricing], ...] = (),
+) -> tuple[MemberUsage | None, bool]:
+    """Return `(member_usage, deferred_on_io_lock)` for one Antigravity member."""
     if not agy_dir.is_dir():
-        return None
+        return None, False
     entry = agy_dir / f"{member_stem}.id"
     history_file = entry.with_suffix(".history-ids")
     cost_file = entry.with_suffix(".cost.json")
 
-    active_conversation_id, history_conversation_ids = read_agy_member_ids(entry)
-    if not active_conversation_id and not history_conversation_ids:
-        return None
+    try:
+        active_conversation_id, history_conversation_ids = read_agy_member_ids(entry, strict=True)
+        acp_cost_usd = read_acp_usd_cost(cost_file, strict=True)
+        scope_files = tuple(sorted(agy_dir.glob(f"{member_stem}.scope-*.id")))
+    except OSError:
+        return None, True
+    if not active_conversation_id and not history_conversation_ids and acp_cost_usd is None:
+        return None, False
 
-    acp_cost_usd = read_acp_usd_cost(cost_file)
     root_conversation_ids = tuple(
         conversation_id
         for conversation_id in dict.fromkeys((*history_conversation_ids, active_conversation_id))
         if conversation_id
     )
-    root_sources = [
-        (conversation_id, transcript_path)
-        for conversation_id in root_conversation_ids
-        if (
-            transcript_path := find_agy_transcript(
-                conversation_id, agy_dir=agy_dir, member_stem=member_stem
+    try:
+        root_sources = [
+            (conversation_id, transcript_path)
+            for conversation_id in root_conversation_ids
+            if (
+                transcript_path := find_agy_transcript(
+                    conversation_id, agy_dir=agy_dir, member_stem=member_stem
+                )
             )
-        )
-        is not None
-    ]
-    sub_sources = [
-        (subagent_id, subagent_transcript)
-        for subagent_id in discover_agy_descendant_ids(
-            root_conversation_ids,
-            agy_dir=agy_dir,
-            pricing_overrides=pricing_overrides,
-            pricing_sig=pricing_sig,
-        )
-        if (
-            subagent_transcript := find_agy_transcript(
-                subagent_id, agy_dir=agy_dir, member_stem=member_stem
+            is not None
+        ]
+        sub_sources = [
+            (subagent_id, subagent_transcript)
+            for subagent_id in discover_agy_descendant_ids(
+                root_conversation_ids,
+                agy_dir=agy_dir,
+                pricing_overrides=pricing_overrides,
+                pricing_sig=pricing_sig,
+                strict_io=True,
             )
-        )
-        is not None
-    ]
+            if (
+                subagent_transcript := find_agy_transcript(
+                    subagent_id, agy_dir=agy_dir, member_stem=member_stem
+                )
+            )
+            is not None
+        ]
+    except OSError:
+        return None, True
     if not root_sources and not sub_sources and acp_cost_usd is None:
-        return None
+        return None, False
 
     role = infer_role_name(agent, role_lookup)
-    scope_files = tuple(sorted(agy_dir.glob(f"{member_stem}.scope-*.id")))
     cache_key = (
         "agy",
         entry,
@@ -355,22 +393,26 @@ def collect_single_agy_member(
     )
     found, cached_member = lookup_cached_member(cache_key)
     if found:
-        return cached_member
+        return cached_member, False
 
-    built = build_agy_member_usage(
-        workgroup=workgroup,
-        agent=agent,
-        role=role,
-        active_conversation_id=active_conversation_id,
-        root_sources=root_sources,
-        sub_sources=sub_sources,
-        acp_cost_usd=acp_cost_usd,
-        pricing_overrides=pricing_overrides,
-        pricing_sig=pricing_sig,
-    )
+    try:
+        built = build_agy_member_usage(
+            workgroup=workgroup,
+            agent=agent,
+            role=role,
+            active_conversation_id=active_conversation_id,
+            root_sources=root_sources,
+            sub_sources=sub_sources,
+            acp_cost_usd=acp_cost_usd,
+            pricing_overrides=pricing_overrides,
+            pricing_sig=pricing_sig,
+            strict_io=True,
+        )
+    except OSError:
+        return None, True
     kept = built if (built.usage.total_tokens > 0 or built.usage.cost_usd > 0.0) else None
     store_cached_member(cache_key, kept)
-    return kept
+    return kept, False
 
 
 def latest_agy_prompt_tokens(agy_dir: Path, stem: str) -> int:
@@ -447,6 +489,7 @@ def discover_agy_descendant_ids(
     agy_dir: Path | None = None,
     pricing_overrides: Mapping[str, ModelPricing] | None = None,
     pricing_sig: tuple[tuple[str, ModelPricing], ...] = (),
+    strict_io: bool = False,
 ) -> tuple[str, ...]:
     """Return unique descendant subagent conversation UUIDs spawned via `invoke_subagent`."""
     resolved_overrides = pricing_overrides or {}
@@ -465,6 +508,7 @@ def discover_agy_descendant_ids(
             harness="agy",
             pricing_overrides=resolved_overrides,
             apply_record=apply_agy_record,
+            strict_io=strict_io,
         )
         for child in snap.subagent_ids:
             norm = child.lower()
@@ -592,6 +636,7 @@ def build_agy_member_usage(
     acp_cost_usd: float | None,
     pricing_overrides: Mapping[str, ModelPricing],
     pricing_sig: tuple[tuple[str, ModelPricing], ...] = (),
+    strict_io: bool = False,
 ) -> MemberUsage:
     """Aggregate deduplicated `PLANNER_RESPONSE` steps across root and descendant transcripts."""
     acc = MemberAccumulator(workgroup, agent, role, "agy")
@@ -610,6 +655,7 @@ def build_agy_member_usage(
             harness="agy",
             pricing_overrides=pricing_overrides,
             apply_record=apply_agy_record,
+            strict_io=strict_io,
         )
         acc.merge_model_usage(snap.by_model, snap.model_order)
         if active_norm and norm_cid == active_norm:
@@ -629,6 +675,7 @@ def build_agy_member_usage(
             harness="agy",
             pricing_overrides=pricing_overrides,
             apply_record=apply_agy_record,
+            strict_io=strict_io,
         )
         acc.merge_model_usage(snap.by_model, snap.model_order)
 
@@ -650,13 +697,31 @@ def build_agy_member_usage(
     return built
 
 
-def read_agy_member_ids(entry: Path) -> tuple[str, list[str]]:
+def read_agy_member_ids(entry: Path, *, strict: bool = False) -> tuple[str, list[str]]:
     """Read `(active_conv_id, history_and_stashed_conv_ids)` for an Antigravity member."""
+    history_file = entry.with_suffix(".history-ids")
+    if strict:
+        raw_conv, _ = read_binding_text_strict(entry)
+        conv_id = raw_conv.strip() if raw_conv else ""
+        raw_history, _ = read_binding_text_strict(history_file)
+        history_cids = (
+            [line.strip() for line in raw_history.splitlines() if line.strip()]
+            if raw_history
+            else []
+        )
+        for scope_file in sorted(entry.parent.glob(f"{entry.stem}.scope-*.id")):
+            raw_scope, _ = read_binding_text_strict(scope_file)
+            if raw_scope is None:
+                raise FileNotFoundError(scope_file)
+            stashed_cid = raw_scope.strip()
+            if stashed_cid and stashed_cid not in history_cids:
+                history_cids.append(stashed_cid)
+        return (conv_id, history_cids)
+
     try:
         conv_id = entry.read_text(encoding="utf-8", errors="replace").strip()
     except OSError:
         conv_id = ""
-    history_file = entry.with_suffix(".history-ids")
     try:
         history_cids = [
             line.strip()
@@ -665,22 +730,32 @@ def read_agy_member_ids(entry: Path) -> tuple[str, list[str]]:
         ]
     except OSError:
         history_cids = []
-    for scope_file in sorted(entry.parent.glob(f"{entry.stem}.scope-*.id")):
-        with suppress(OSError):
-            stashed_cid = scope_file.read_text(encoding="utf-8", errors="replace").strip()
-            if stashed_cid and stashed_cid not in history_cids:
-                history_cids.append(stashed_cid)
+    with suppress(OSError):
+        for scope_file in sorted(entry.parent.glob(f"{entry.stem}.scope-*.id")):
+            with suppress(OSError):
+                stashed_cid = scope_file.read_text(encoding="utf-8", errors="replace").strip()
+                if stashed_cid and stashed_cid not in history_cids:
+                    history_cids.append(stashed_cid)
     return (conv_id, history_cids)
 
 
-def read_acp_usd_cost(cost_file: Path) -> float | None:
+def read_acp_usd_cost(cost_file: Path, *, strict: bool = False) -> float | None:
     """Read a positive USD cost amount from an Antigravity `.cost.json` file if present."""
-    if not cost_file.is_file():
-        return None
-    try:
-        cost_data = json.loads(cost_file.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
+    if strict:
+        raw_cost, _ = read_binding_text_strict(cost_file)
+        if not raw_cost:
+            return None
+        try:
+            cost_data = json.loads(raw_cost)
+        except ValueError:
+            return None
+    else:
+        if not cost_file.is_file():
+            return None
+        try:
+            cost_data = json.loads(cost_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
     if (
         isinstance(cost_data, dict)
         and str(cost_data.get("currency") or "").upper() == "USD"
@@ -691,56 +766,61 @@ def read_acp_usd_cost(cost_file: Path) -> float | None:
     return None
 
 
-def build_agy_dir_signature(agy_dir: Path) -> tuple[object, ...]:
-    """Build a `(path, mtime_ns, size)` signature across `agy` member files and brain transcripts."""
+def build_agy_dir_signature(agy_dir: Path) -> tuple[object, ...] | None:
+    """Build a `(path, mtime_ns, size)` signature across `agy` bindings and brain transcripts.
+
+    Returns `None` when any binding file or transcript hits a transient lock or rotation `OSError`
+    so `collect_agy_members` skips `AGY_SESSION_USAGE_CACHE` rather than caching a partial snapshot.
+    """
     entries: list[tuple[str, tuple[int, int] | None, tuple[object, ...] | None]] = []
     root_cids: list[str] = []
     try:
         children = sorted(agy_dir.iterdir())
-    except OSError:
-        return ()
-    for child in children:
-        if not child.is_file():
-            continue
-        suffix = child.suffix
-        if suffix not in (".id", ".history-ids", ".json"):
-            continue
-        child_sig = stat_sig(child)
-        tp_sig: tuple[object, ...] | None = None
-        parsed_member = decode_member_entry(child.name)
-        canonical_stem = (
-            encode_member_stem(parsed_member[0], parsed_member[1])
-            if parsed_member is not None
-            else child.stem
-        )
-        if suffix == ".id":
-            try:
-                cid = child.read_text(encoding="utf-8", errors="replace").strip()
-            except OSError:
-                cid = ""
-            if cid:
-                root_cids.append(cid)
-                if (
-                    tp := find_agy_transcript(cid, agy_dir=agy_dir, member_stem=canonical_stem)
-                ) is not None:
-                    tp_sig = stat_sig(tp)
-        elif suffix == ".history-ids":
-            hist_sigs: list[tuple[str, tuple[int, int] | None]] = []
-            try:
-                lines = child.read_text(encoding="utf-8", errors="replace").splitlines()
-            except OSError:
-                lines = []
-            for raw_cid in lines:
+        for child in children:
+            suffix = child.suffix
+            if suffix not in (".id", ".history-ids", ".json"):
+                continue
+            if not child.is_file():
+                continue
+            child_sig = stat_sig(child)
+            if child_sig is None:
+                return None
+            tp_sig: tuple[object, ...] | None = None
+            parsed_member = decode_member_entry(child.name)
+            canonical_stem = (
+                encode_member_stem(parsed_member[0], parsed_member[1])
+                if parsed_member is not None
+                else child.stem
+            )
+            if suffix == ".id":
+                raw_cid, child_sig = read_binding_text_strict(child)
+                if raw_cid is None:
+                    return None
                 cid = raw_cid.strip()
                 if cid:
                     root_cids.append(cid)
-                    tp = find_agy_transcript(cid, agy_dir=agy_dir, member_stem=canonical_stem)
-                    hist_sigs.append((cid, stat_sig(tp) if tp is not None else None))
-            tp_sig = tuple(hist_sigs)
-        entries.append((child.name, child_sig, tp_sig))
-    for sub_id in discover_agy_descendant_ids(root_cids, agy_dir=agy_dir):
-        sub_tp = find_agy_transcript(sub_id, agy_dir=agy_dir)
-        entries.append(
-            (f"subagent:{sub_id}", None, stat_sig(sub_tp) if sub_tp is not None else None)
-        )
+                    if (
+                        tp := find_agy_transcript(cid, agy_dir=agy_dir, member_stem=canonical_stem)
+                    ) is not None:
+                        tp_sig = stat_sig(tp)
+            elif suffix == ".history-ids":
+                raw_hist, child_sig = read_binding_text_strict(child)
+                if raw_hist is None:
+                    return None
+                hist_sigs: list[tuple[str, tuple[int, int] | None]] = []
+                for raw_cid in raw_hist.splitlines():
+                    cid = raw_cid.strip()
+                    if cid:
+                        root_cids.append(cid)
+                        tp = find_agy_transcript(cid, agy_dir=agy_dir, member_stem=canonical_stem)
+                        hist_sigs.append((cid, stat_sig(tp) if tp is not None else None))
+                tp_sig = tuple(hist_sigs)
+            entries.append((child.name, child_sig, tp_sig))
+        for sub_id in discover_agy_descendant_ids(root_cids, agy_dir=agy_dir, strict_io=True):
+            sub_tp = find_agy_transcript(sub_id, agy_dir=agy_dir)
+            entries.append(
+                (f"subagent:{sub_id}", None, stat_sig(sub_tp) if sub_tp is not None else None)
+            )
+    except OSError:
+        return None
     return tuple(entries)

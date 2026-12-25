@@ -25,6 +25,7 @@ from forersi.agent_runtimes.usage_store import (
     infer_role_name,
     lookup_cached_member,
     merge_codex_rollout_files,
+    read_binding_text_strict,
     stat_sig,
     store_cached_member,
     update_incremental_jsonl_ledger,
@@ -77,11 +78,11 @@ def collect_codex_members(
     if not codex_dir.is_dir():
         return []
     member_stems: dict[str, tuple[str, str]] = {}
-    for entry in codex_dir.iterdir():
-        if not entry.is_file():
-            continue
-        parsed = decode_member_entry(entry.name)
-        if parsed is not None:
+    with suppress(OSError):
+        for entry in codex_dir.iterdir():
+            parsed = decode_member_entry(entry.name)
+            if parsed is None:
+                continue
             ext = parsed[2] or ""
             if ext in ("id", "history-ids", "subagent-ids") or ext.endswith(
                 (".id", ".history-ids", ".subagent-ids")
@@ -175,50 +176,67 @@ def collect_single_codex_member(
         subagent_list = list(cached_rollouts.subagent_list)
 
     if parent_list is None or subagent_list is None:
+        mirrored_exists = mirrored_sessions_dir.is_dir()
+        mirrored_ids: list[str] = []
+        subagent_ids: list[str] = []
+        # Releasing an OS file lock does not change `(mtime_ns, size)`; defer this member on
+        # any transient lock or rotation race so partial rollout lists are never cached.
+        try:
+            subagent_scope_files = tuple(
+                sorted(codex_dir.glob(f"{member_stem}.scope-*.subagent-ids"))
+            )
+            subagent_ids_files = (
+                codex_dir / f"{member_stem}.subagent-ids",
+                *subagent_scope_files,
+            )
+            scope_id_files = tuple(sorted(codex_dir.glob(f"{member_stem}.scope-*.id")))
+            scope_history_files = tuple(
+                sorted(codex_dir.glob(f"{member_stem}.scope-*.history-ids"))
+            )
+            native_files = member_record_files(session_dir, entry)
+            native_subagent_files = member_subagent_files(session_dir, entry)
+            if mirrored_exists:
+                mirrored_ids = collect_mirrored_codex_thread_ids(entry, strict=True)
+                raw_main_subs, _ = read_binding_text_strict(subagent_ids_files[0])
+                if raw_main_subs:
+                    subagent_ids.extend(
+                        clean_id
+                        for raw_sub_id in raw_main_subs.splitlines()
+                        if (clean_id := raw_sub_id.strip())
+                    )
+                for scoped_sub_file in subagent_scope_files:
+                    for raw_sub_id in scoped_sub_file.read_text(
+                        encoding="utf-8", errors="replace"
+                    ).splitlines():
+                        if clean_id := raw_sub_id.strip():
+                            subagent_ids.append(clean_id)
+        except (OSError, sqlite3.Error):
+            return None
         native_parents = [
-            rollout_path
-            for rollout_path in member_record_files(session_dir, entry)
-            if rollout_path.suffix == ".jsonl"
+            rollout_path for rollout_path in native_files if rollout_path.suffix == ".jsonl"
         ]
         native_subagents = [
             rollout_path
-            for rollout_path in member_subagent_files(session_dir, entry)
+            for rollout_path in native_subagent_files
             if rollout_path.suffix == ".jsonl"
         ]
-        mirrored_parents: list[Path] = []
-        mirrored_subagents: list[Path] = []
+        mirrored_parents = (
+            find_mirrored_codex_rollouts(mirrored_sessions_dir, mirrored_ids)
+            if mirrored_exists
+            else []
+        )
+        mirrored_subagents = (
+            find_mirrored_codex_rollouts(mirrored_sessions_dir, subagent_ids)
+            if (mirrored_exists and subagent_ids)
+            else []
+        )
         meta_files: list[Path] = [
             entry,
             codex_dir / f"{member_stem}.history-ids",
-            codex_dir / f"{member_stem}.subagent-ids",
-            *sorted(codex_dir.glob(f"{member_stem}.scope-*.id")),
-            *sorted(codex_dir.glob(f"{member_stem}.scope-*.history-ids")),
-            *sorted(codex_dir.glob(f"{member_stem}.scope-*.subagent-ids")),
+            *subagent_ids_files,
+            *scope_id_files,
+            *scope_history_files,
         ]
-        subagent_ids_files = (
-            codex_dir / f"{member_stem}.subagent-ids",
-            *sorted(codex_dir.glob(f"{member_stem}.scope-*.subagent-ids")),
-        )
-        if mirrored_sessions_dir.is_dir():
-            mirrored_parents = find_mirrored_codex_rollouts(
-                mirrored_sessions_dir,
-                collect_mirrored_codex_thread_ids(entry),
-            )
-            subagent_ids: list[str] = []
-            for subagent_ids_file in subagent_ids_files:
-                if subagent_ids_file.is_file():
-                    with suppress(OSError):
-                        for raw_sub_id in subagent_ids_file.read_text(
-                            encoding="utf-8", errors="replace"
-                        ).splitlines():
-                            clean_sub_id = raw_sub_id.strip()
-                            if clean_sub_id:
-                                subagent_ids.append(clean_sub_id)
-            if subagent_ids:
-                mirrored_subagents = find_mirrored_codex_rollouts(
-                    mirrored_sessions_dir,
-                    subagent_ids,
-                )
         parent_list = merge_codex_rollout_files(native_parents, mirrored_parents)
         parent_rollouts = set(parent_list)
         parent_logical_names = {
@@ -246,7 +264,6 @@ def collect_single_codex_member(
                 )
                 for watch_dir in sorted(native_roots)
             )
-            mirrored_exists = mirrored_sessions_dir.is_dir()
             new_cached = CachedCodexMemberRollouts(
                 codex_dir_sig=codex_dir_sig,
                 meta_file_sigs=tuple((p, stat_sig(p)) for p in dict.fromkeys(meta_files)),
@@ -270,11 +287,17 @@ def collect_single_codex_member(
     if not rollouts:
         return None
 
+    try:
+        raw_active_id, entry_sig = read_binding_text_strict(entry)
+    except OSError:
+        return None
+    active_thread_id = raw_active_id.strip() if raw_active_id else ""
+
     role = infer_role_name(agent, role_lookup)
     cache_key = (
         "codex",
         entry,
-        stat_sig(entry),
+        entry_sig,
         tuple((rollout_path, stat_sig(rollout_path)) for rollout_path in rollouts),
         role,
         pricing_sig,
@@ -283,61 +306,62 @@ def collect_single_codex_member(
     if found:
         return cached_member
 
-    active_thread_id = ""
-    if entry.is_file():
-        with suppress(OSError):
-            active_thread_id = entry.read_text(encoding="utf-8", errors="replace").strip()
-
     accumulator = MemberAccumulator(workgroup, agent, role, "codex")
     parent_model: str | None = None
     parent_seen_events: set[tuple[str, int]] = set()
     active_prompt_trace: PromptTokenTrace | None = None
-    for rollout in parent_list:
-        snap = update_incremental_jsonl_ledger(
-            rollout,
-            state_key=("codex", pricing_sig, parent_model),
-            harness="codex",
-            pricing_overrides=pricing_overrides,
-            apply_record=apply_codex_record,
-            initial_model=parent_model,
-        )
-        if parent_seen_events and not parent_seen_events.isdisjoint(snap.seen_events):
-            # Rare revert rollout sharing earlier `(timestamp, total_tokens)` events: replay overlap safely.
-            snap = replay_overlapping_codex_rollout(
+    try:
+        for rollout in parent_list:
+            snap = update_incremental_jsonl_ledger(
                 rollout,
+                state_key=("codex", pricing_sig, parent_model),
+                harness="codex",
                 pricing_overrides=pricing_overrides,
+                apply_record=apply_codex_record,
                 initial_model=parent_model,
-                shared_seen_events=parent_seen_events,
+                strict_io=True,
             )
-        else:
-            parent_seen_events.update(snap.seen_events)
-        accumulator.merge_model_usage(snap.by_model, snap.model_order)
-        if snap.current_model:
-            parent_model = snap.current_model
-        if (
-            active_thread_id
-            and active_thread_id in rollout.name
-            and (
-                snap.prompt_trace.call_count > 0
-                or snap.prompt_trace.compaction_events > 0
-                or active_prompt_trace is None
-            )
-        ):
-            active_prompt_trace = replace(
-                snap.prompt_trace,
-                conversation_key=f"codex:{active_thread_id}",
-            )
+            if parent_seen_events and not parent_seen_events.isdisjoint(snap.seen_events):
+                # Rare revert rollout sharing earlier `(timestamp, total_tokens)` events: replay overlap safely.
+                snap = replay_overlapping_codex_rollout(
+                    rollout,
+                    pricing_overrides=pricing_overrides,
+                    initial_model=parent_model,
+                    shared_seen_events=parent_seen_events,
+                    strict_io=True,
+                )
+            else:
+                parent_seen_events.update(snap.seen_events)
+            accumulator.merge_model_usage(snap.by_model, snap.model_order)
+            if snap.current_model:
+                parent_model = snap.current_model
+            if (
+                active_thread_id
+                and active_thread_id in rollout.name
+                and (
+                    snap.prompt_trace.call_count > 0
+                    or snap.prompt_trace.compaction_events > 0
+                    or active_prompt_trace is None
+                )
+            ):
+                active_prompt_trace = replace(
+                    snap.prompt_trace,
+                    conversation_key=f"codex:{active_thread_id}",
+                )
 
-    for rollout in subagent_list:
-        snap = update_incremental_jsonl_ledger(
-            rollout,
-            state_key=("codex", pricing_sig, parent_model),
-            harness="codex",
-            pricing_overrides=pricing_overrides,
-            apply_record=apply_codex_record,
-            initial_model=parent_model,
-        )
-        accumulator.merge_model_usage(snap.by_model, snap.model_order)
+        for rollout in subagent_list:
+            snap = update_incremental_jsonl_ledger(
+                rollout,
+                state_key=("codex", pricing_sig, parent_model),
+                harness="codex",
+                pricing_overrides=pricing_overrides,
+                apply_record=apply_codex_record,
+                initial_model=parent_model,
+                strict_io=True,
+            )
+            accumulator.merge_model_usage(snap.by_model, snap.model_order)
+    except OSError:
+        return None
 
     built = accumulator.build(active_prompt_trace=active_prompt_trace)
     kept = built if built.usage.total_tokens > 0 else None
@@ -518,6 +542,7 @@ def replay_overlapping_codex_rollout(
     pricing_overrides: Mapping[str, ModelPricing],
     initial_model: str | None,
     shared_seen_events: set[tuple[str, int]],
+    strict_io: bool = False,
 ) -> FileUsageSnapshot:
     """Replay one revert rollout sharing earlier `(timestamp, total_tokens)` events without double-counting."""
     ledger = IncrementalFileLedger(
@@ -540,5 +565,6 @@ def replay_overlapping_codex_rollout(
                     ledger.line_index += 1
                     apply_codex_record(ledger, parsed)
     except OSError:
-        pass
+        if strict_io:
+            raise
     return ledger.snapshot()

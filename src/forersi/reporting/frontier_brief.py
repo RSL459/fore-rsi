@@ -36,9 +36,7 @@ from forersi.workflow_runtimes.knowledge_base import (
     META_KNOWLEDGE_KIND,
     KnowledgeBase,
 )
-from forersi.workflow_runtimes.metric_comparisons import (
-    FRONTIER_BRIEF_FILENAME,
-)
+from forersi.workflow_runtimes.metric_comparisons import FRONTIER_BRIEF_FILENAME
 from forersi.workflow_runtimes.oversight_spend import resolve_effective_session_budget_and_usage
 from forersi.workflow_runtimes.shared_docs import (
     PER_ITEM_WRAPPER_RE,
@@ -63,6 +61,7 @@ from . import (
     compact_report_cell,
     compute_ancestors_map,
     format_catalog_external_anchor_clauses,
+    format_catalog_metric_value,
     format_catalog_unbeaten_streak,
     parse_catalog_entries,
     resolve_catalog_leader_ids,
@@ -469,7 +468,11 @@ def render_brief_catalog_lines(
             is_zh=is_zh,
             style="brief",
         )
-        base_val_unit = f"{entry.baseline_value} {unit}".strip()
+        base_val_unit = (
+            f"{format_catalog_metric_value(entry.baseline_value)} {unit}".strip()
+            if entry.baseline_value is not None
+            else ""
+        )
         if entry.baseline_value is not None:
             base_note = f"{base_val_unit}{open_p}{entry.baseline_source}{close_p}"
         elif entry.baseline_settled:
@@ -478,7 +481,7 @@ def render_brief_catalog_lines(
             base_note = "待 #0 实验" if is_zh else "pending #0"
         ref_clause = ""
         if entry.best_reference_value is not None and entry.best_reference_source is not None:
-            ref_val = f"{entry.best_reference_value} {unit}".strip()
+            ref_val = f"{format_catalog_metric_value(entry.best_reference_value)} {unit}".strip()
             ref_delta = (
                 (
                     f"，较基线 {entry.best_reference_vs_baseline}"
@@ -493,7 +496,7 @@ def render_brief_catalog_lines(
                 f"{ref_prefix}{ref_val}{open_p}{entry.best_reference_source}{ref_delta}{close_p}"
             )
         if entry.best_value is not None and entry.best_source is not None:
-            best_val = f"{entry.best_value} {unit}".strip()
+            best_val = f"{format_catalog_metric_value(entry.best_value)} {unit}".strip()
             delta_clause = (
                 (
                     f"，较基线 {entry.best_vs_baseline}"

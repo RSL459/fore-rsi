@@ -4,7 +4,7 @@
 name: Feature or Workflow Proposal
 description: Propose a new capability, built-in workflow, harness integration, or architectural RFC.
 title: "[Proposal] "
-labels: ["enhancement", "workflow"]
+labels: ["enhancement", "workflows"]
 body:
   - type: markdown
     attributes:

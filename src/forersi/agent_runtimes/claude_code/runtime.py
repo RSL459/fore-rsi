@@ -956,13 +956,15 @@ class ClaudeCodeAgentRuntime(AgentRuntime):
     ) -> bool:
         """Return whether this Claude member owns an active, stashed, or historical session binding."""
         base = cls.member_file_path(workflow_directory, workgroup_name, agent_name)
-        if (
-            base.with_suffix(".session").is_file()
-            or base.with_suffix(".history-sessions").is_file()
-        ):
-            return True
-        parent = base.parent
-        return parent.is_dir() and any(parent.glob(f"{base.name}.scope-*.session"))
+        with suppress(OSError):
+            if (
+                base.with_suffix(".session").is_file()
+                or base.with_suffix(".history-sessions").is_file()
+            ):
+                return True
+            parent = base.parent
+            return parent.is_dir() and any(parent.glob(f"{base.name}.scope-*.session"))
+        return False
 
     def has_saved_conversation(self) -> bool:
         """Return whether this Claude member currently has a materialized `<uuid>.jsonl` to `--resume`."""

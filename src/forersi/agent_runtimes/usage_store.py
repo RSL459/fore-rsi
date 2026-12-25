@@ -61,6 +61,7 @@ __all__ = [
     "normalize_harness_usage_map",
     "parse_member_seat_and_generation",
     "parse_usage_map",
+    "read_binding_text_strict",
     "read_checkpoint_retired_records",
     "sort_usage_map",
     "stat_sig",
@@ -644,6 +645,7 @@ def update_incremental_jsonl_ledger(
     apply_record: LedgerRecordApplier,
     initial_model: str | None = None,
     conversation_key: str = "",
+    strict_io: bool = False,
 ) -> FileUsageSnapshot:
     """Incrementally fold only newly appended bytes of `path` into a cached `FileUsageSnapshot`.
 
@@ -659,6 +661,8 @@ def update_incremental_jsonl_ledger(
         resolved = path.resolve()
         file_stat = resolved.stat()
     except OSError:
+        if strict_io:
+            raise
         return FileUsageSnapshot()
 
     cache_key = (resolved, state_key)
@@ -722,6 +726,8 @@ def update_incremental_jsonl_ledger(
                     chunk = stream.read()
                     end_stat = os.fstat(stream.fileno())
         except OSError:
+            if strict_io:
+                raise
             return FileUsageSnapshot()
 
         if not chunk:
@@ -875,6 +881,25 @@ def stat_sig(path: Path) -> tuple[int, int] | None:
     except OSError:
         return None
     return (file_stat.st_mtime_ns, file_stat.st_size)
+
+
+def read_binding_text_strict(path: Path) -> tuple[str | None, tuple[int, int] | None]:
+    """Read optional UTF-8 binding `path` without masking locks or mid-replace races.
+
+    Returns `(None, None)` only when `path` is genuinely absent on disk (`FileNotFoundError` and
+    `stat_sig(path) is None`). Propagates `PermissionError` and any transient `OSError` when an
+    existing file is locked or concurrently replaced so usage collectors defer caching instead of
+    poisoning `(mtime_ns, size)` caches with partial member state.
+    """
+    try:
+        with path.open("rb") as handle:
+            file_stat = os.fstat(handle.fileno())
+            raw = handle.read()
+        return raw.decode("utf-8", errors="replace"), (file_stat.st_mtime_ns, file_stat.st_size)
+    except FileNotFoundError:
+        if stat_sig(path) is not None:
+            raise
+        return None, None
 
 
 def lookup_cached_member(key: tuple[object, ...]) -> tuple[bool, MemberUsage | None]:

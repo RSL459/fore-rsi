@@ -108,15 +108,15 @@ def replace_path(source: Path, destination: Path) -> None:
             time.sleep(retry_delay)
 
 
-def write_private_text(path: Path, text: str, *, newline: str | None = None) -> None:
-    """Atomically write UTF-8 `text` to `path` inside a `0700` parent directory.
+def write_private_text(path: Path, text: str, *, newline: str | None = "\n") -> None:
+    """Atomically write UTF-8 `text` with LF (`\\n`) line endings by default inside a `0700` parent directory.
 
-    Used across `agent_runtimes` (`.mcp-url`, `.session`, `.instructions.md`),
-    `workflow_runtimes` (`workflow.json`, task/pool/Watchdog files), `reporting` (`report.md`),
-    and `config` (`ui-language`). Stages a sibling `NamedTemporaryFile` in `path.parent` before
-    calling `replace_path` so concurrent readers never observe truncated JSON or capability URLs,
-    and unlinks any leftover staging file on failure. Pass `newline="\n"` for formats that require
-    LF on every platform.
+    Used across `agent_runtimes` (`.mcp-url`, `.session`, `.instructions.md`, staged helper assets),
+    `workflow_runtimes` (`workflow.json`, `activity.jsonl`, task/pool/Watchdog files), `reporting`
+    (`report.md`), and `config` (`ui-language`). Stages a sibling `NamedTemporaryFile` in
+    `path.parent` before calling `replace_path` so concurrent readers never observe truncated JSON
+    or capability URLs, and writes byte-consistent LF across POSIX and Windows so incremental byte
+    mirrors and `stage_runtime_asset` content checks match identically on every platform.
     """
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     temporary_path: Path | None = None

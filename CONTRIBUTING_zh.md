@@ -88,7 +88,7 @@ uv build
 
 每个 Pull Request 只聚焦一件事。如果要调整公开 SDK 接口、CLI 参数、会话存储结构、角色生命周期或常驻 CI 任务，先开 Issue 或 `[Proposal] RFC: <简短标题>` 对齐方案再动工。
 
-填写 [中文 PR 模板](.github/PULL_REQUEST_TEMPLATE_zh.md) 或 [英文 PR 模板](.github/PULL_REQUEST_TEMPLATE.md)，保留 `TLDR`、`目的` 与 `验证` 并删掉无关小节。请求评审前按 [docs/code-review_zh.md](docs/code-review_zh.md) 完成自查，验证栏只填写真实执行过的命令与结果。
+填写 [中文 PR 模板](.github/PULL_REQUEST_TEMPLATE_zh.md) 或 [英文 PR 模板](.github/PULL_REQUEST_TEMPLATE.md)，保留 `TLDR`、`目的` 与 `验证` 并删掉无关小节。Pull Request 创建或更新后，GitHub Actions 会按 [.github/labeler.yml](.github/labeler.yml) 中的改动路径规则自动同步模块标签。请求评审前按 [docs/code-review_zh.md](docs/code-review_zh.md) 完成自查，验证栏只填写真实执行过的命令与结果。
 
 ## 分支名与提交标题
 
@@ -110,7 +110,7 @@ Pull Request 标题与 Git 提交信息统一用英文方括号标签（`[Type] 
 [Docs] Add pull request templates and contributor guidelines
 
 改动类型：[Feat] [Fix] [Docs] [Refactor] [Perf] [CI] [Chore]
-涉及模块：[Workflows] [Runtime] [TUI] [Terminal] [CLI] [Reporting]
+涉及模块：[Workflows] [Runtimes] [Harnesses] [UI] [Terminal] [Reporting] [Knowledge] [CLI]
 ```
 
 ## 社区与安全

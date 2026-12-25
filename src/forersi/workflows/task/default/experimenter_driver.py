@@ -1055,6 +1055,13 @@ class ExperimentLeaseTable:
         allowance = max(0, min(claimable_q, fair_total - owner_active_count))
         return allowance, ready_peer_groups, claimable_q
 
+    def snapshot_queue(self) -> list[tuple[str, EvaluationMode]]:
+        """Keep FIFO order and requested workload, including runs awaiting their report."""
+        return [
+            (eid, self.queued_modes.get(eid, "full"))
+            for eid in (*self._completed_unreported_runs, *self.fifo_queue)
+        ]
+
     def snapshot_interrupted_runs(self) -> dict[str, InterruptedRunCheckpoint]:
         """Serialize active hardware leases for `checkpoint.json` and `Work progress` TUI."""
         return {
@@ -1711,6 +1718,7 @@ class ExperimentLeaseTable:
                         if restored_epoch is not None
                         else None
                     )
+                    self.queued_modes[eid] = saved.evaluation_mode or "full"
                     self.active_leases[eid] = ActiveExperimentLease(
                         item_id=eid,
                         owner=saved.owner or "",
@@ -1724,7 +1732,7 @@ class ExperimentLeaseTable:
                             for uid in saved.units
                             if uid in saved.unit_descriptions or uid in self.resource_units
                         },
-                        evaluation_mode=saved.evaluation_mode or "full",
+                        evaluation_mode=self.queued_modes[eid],
                         pid=saved.pid,
                         note=saved.note,
                         cleanup_command=saved.cleanup_command,
@@ -1740,24 +1748,29 @@ class ExperimentLeaseTable:
         now_epoch = time.time()
         if self.active_leases:
             self.last_hardware_busy_epoch = now_epoch
-        for item in self.workflow.exploration_pool.list():
-            eid = item.exploration_id
-            if not eid:
+        # The pool owns eligibility. Older checkpoints and newly queued rows may lack a mode.
+        pending = {
+            item.exploration_id: item.status
+            for item in self.workflow.exploration_pool.list()
+            if item.exploration_id
+            and item.status in ("queued_for_experiment", "experimenting")
+            and item.exploration_id not in self.active_leases
+        }
+        saved_modes = dict(self.workflow.checkpoint.queued_experiments)
+        for eid in pending:
+            saved_modes.setdefault(eid, "full")
+        for eid, mode in saved_modes.items():
+            if eid not in pending or eid in self.fifo_queue:
                 continue
-            if (
-                item.status == "queued_for_experiment"
-                and eid not in self.fifo_queue
-                and eid not in self.active_leases
-            ):
-                self.queued_since_epoch.setdefault(eid, now_epoch)
-                if eid == BASELINE_ID:
-                    self.fifo_queue.appendleft(eid)
-                else:
-                    self.fifo_queue.append(eid)
-            elif item.status == "experimenting" and eid not in self.active_leases:
+            orphaned = pending[eid] == "experimenting"
+            if orphaned:
                 self.workflow.exploration_pool.update(eid, status="queued_for_experiment")
-                self.queued_since_epoch.setdefault(eid, now_epoch)
+            self.queued_modes[eid] = mode
+            self.queued_since_epoch.setdefault(eid, now_epoch)
+            if eid == BASELINE_ID or orphaned:
                 self.fifo_queue.appendleft(eid)
+            else:
+                self.fifo_queue.append(eid)
 
     @staticmethod
     def _configured_units_for_revision(revision: TaskRevision | None) -> dict[str, str]:

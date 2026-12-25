@@ -48,6 +48,7 @@ __all__ = [
     "compute_ancestors_map",
     "evaluate_landmark_gaps",
     "format_catalog_external_anchor_clauses",
+    "format_catalog_metric_value",
     "format_catalog_unbeaten_streak",
     "format_improvement_percent",
     "format_landmark_number",
@@ -212,6 +213,13 @@ def format_catalog_unbeaten_streak(
     )
 
 
+def format_catalog_metric_value(value: object) -> str:
+    """Format a catalog metric scalar cleanly via `format_landmark_number` when numeric."""
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        return format_landmark_number(float(value))
+    return str(value)
+
+
 def format_catalog_external_anchor_clauses(
     entry: CatalogMetricEntry,
     *,
@@ -228,12 +236,7 @@ def format_catalog_external_anchor_clauses(
             clauses.append(("外部地板 " if is_zh else "vs Floor ") + floor_summary)
     elif entry.strongest_floor is not None:
         floor_lbl = str(entry.strongest_floor.get("label") or "").strip()
-        floor_val = entry.strongest_floor.get("value")
-        val_txt = (
-            format_landmark_number(float(floor_val))
-            if isinstance(floor_val, int | float) and not isinstance(floor_val, bool)
-            else str(floor_val)
-        )
+        val_txt = format_catalog_metric_value(entry.strongest_floor.get("value"))
         clauses.append(
             f"外部地板 {floor_lbl}（{val_txt}{unit_suffix}）"
             if is_zh
@@ -246,12 +249,7 @@ def format_catalog_external_anchor_clauses(
             clauses.append(("目标参考 " if is_zh else "vs Target ") + target_summary)
     elif entry.strongest_target is not None:
         target_lbl = str(entry.strongest_target.get("label") or "").strip()
-        target_val = entry.strongest_target.get("value")
-        val_txt = (
-            format_landmark_number(float(target_val))
-            if isinstance(target_val, int | float) and not isinstance(target_val, bool)
-            else str(target_val)
-        )
+        val_txt = format_catalog_metric_value(entry.strongest_target.get("value"))
         clauses.append(
             f"目标参考 {target_lbl}（{val_txt}{unit_suffix}）"
             if is_zh

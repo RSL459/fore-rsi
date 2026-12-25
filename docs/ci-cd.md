@@ -46,6 +46,12 @@ pull_request / push (main)
 
 Pushing a new commit to the same branch cancels older in-flight runs (`cancel-in-progress: true`), and Zig plus Cargo caches stay warm on the single Linux runner.
 
+## Pull request labeling and release categories
+
+[.github/workflows/labeler.yaml](../.github/workflows/labeler.yaml) runs `actions/labeler@v5` with `sync-labels: true` on `pull_request_target` events so fork pull requests receive module labels automatically. The job grants only `contents: read` and `pull-requests: write`, reading path rules from [.github/labeler.yml](../.github/labeler.yml) on `main` over the GitHub API without checking out untrusted pull request code.
+
+When a tagged release runs, [.github/release.yml](../.github/release.yml) groups merged pull requests into sections matching those module labels and omits `duplicate` entries from the generated GitHub Release notes.
+
 ## Continuous delivery (`release.yaml`)
 
 [setup.py](../setup.py) compiles `forersi-terminal` as a standalone binary and tags wheels as `py3-none-<platform>`. Each release builds five native platform wheels and one source archive (`sdist`) without multiplying across Python minor versions.

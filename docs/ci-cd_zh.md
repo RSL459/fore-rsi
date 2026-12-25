@@ -46,6 +46,12 @@ pull_request / push (main)
 
 同一分支推入新提交时会自动取消旧运行（`cancel-in-progress: true`），Zig 与 Cargo 编译缓存在同一台 Linux 执行机上跨轮复用。
 
+## Pull Request 自动标签与发版分类
+
+[.github/workflows/labeler.yaml](../.github/workflows/labeler.yaml) 在 `pull_request_target` 事件上运行 `actions/labeler@v5`（开启 `sync-labels: true`），让来自外部 Fork 的 Pull Request 也能在创建或更新时自动同步模块标签。该任务仅申请 `contents: read` 与 `pull-requests: write` 权限，直接通过 GitHub API 读取 `main` 分支上的 [.github/labeler.yml](../.github/labeler.yml) 路径规则，全程不检出不可信的分支代码。
+
+推送版本标签发版时，[.github/release.yml](../.github/release.yml) 按同一套模块标签自动分栏生成 GitHub Release 说明，并过滤带有 `duplicate` 标签的条目。
+
 ## 持续交付（`release.yaml`）
 
 [setup.py](../setup.py) 将 `forersi-terminal` 编译为独立可执行文件，输出不绑定特定 Python 小版本 ABI 的平台包（`py3-none-<platform>`）。每次发版只需构建 5 个原生平台 wheel 和 1 个源码包（`sdist`）。

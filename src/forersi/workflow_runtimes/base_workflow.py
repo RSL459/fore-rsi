@@ -601,6 +601,7 @@ class BaseWorkflow(ABC):
                 finally:
                     self.shutting_down = True
                     if failed or outcome == WorkflowState.STOPPED or bool(self.stop_reason):
+                        self.mark_session_stopping_mode("pause")
                         self.publish_agent_states(paused_all=True)
                     await self.close_workflow()
         except BaseException as error:
@@ -614,6 +615,7 @@ class BaseWorkflow(ABC):
             self.flush_pending_usage()
             final_paused = failed or outcome == WorkflowState.STOPPED or bool(self.stop_reason)
             if final_paused:
+                self.mark_session_stopping_mode("pause")
                 self.publish_agent_states(paused_all=True)
             if self.workgroups:
                 results = await asyncio.gather(
@@ -2082,6 +2084,34 @@ class BaseWorkflow(ABC):
     def publish_agent_states(self, *, paused_all: bool = False) -> None:
         """Persist `<session>/runtime/agent_states.json` for real-time `Agent team` visualization."""
         publish_workflow_agent_states(self, paused_all=paused_all)
+
+    def mark_session_stopping_mode(self, mode: Literal["pause", "finish"]) -> None:
+        """Mark an active `RUNNING` `runtime/workflow.json` as shutting down (`pause` or `finish`).
+
+        Bridges the cleanup/snapshot window between `publish_agent_states(paused_all=True)` and
+        `WorkflowRunner.write_session_record(WorkflowState.STOPPED)` so UI sidebars show
+        `Pausing…` / `Stopping…` instead of reverting to `Status: Running` + `[|| Pause]`.
+        """
+        if self.standby or self.storage_abandoned:
+            return
+        record_path = (
+            self.session_directory
+            / WorkflowConfig.RUNTIME_DIR_NAME
+            / WorkflowConfig.SESSION_RECORD_NAME
+        )
+        if not record_path.is_file():
+            return
+        with suppress(OSError, UnicodeError, json.JSONDecodeError):
+            record = json.loads(record_path.read_text(encoding="utf-8"))
+            if (
+                isinstance(record, dict)
+                and record.get("state") == WorkflowState.RUNNING.value
+                and record.get("stopping_mode") != mode
+            ):
+                if mode == "pause" and record.get("stopping_mode") == "finish":
+                    return
+                record["stopping_mode"] = mode
+                write_private_text(record_path, json.dumps(record, indent=2) + "\n")
 
     async def resolve_quota_exhaustion(
         self,

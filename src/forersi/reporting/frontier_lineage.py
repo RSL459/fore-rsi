@@ -17,6 +17,7 @@ from forersi.workflow_runtimes.exploration_pool import (
     ExplorationItem,
     collect_workspace_code_footprint,
 )
+from forersi.workflow_runtimes.metric_comparisons import format_landmark_number
 from forersi.workflow_runtimes.workspace_provisioning import is_populated_checkout_directory
 
 from . import (
@@ -266,7 +267,7 @@ def summarize_frontier_metrics(items: list[ExplorationItem]) -> FrontierMetricSu
                 elif vs_best is not None:
                     annotations.append(f"vs best #{best_id} {format_improvement_percent(vs_best)}")
             gain_str = f" ({', '.join(annotations)})" if annotations else ""
-            clause = f"{condition}/{metric}={val} {unit}{gain_str}".strip()
+            clause = f"{condition}/{metric}={format_landmark_number(val)} {unit}{gain_str}".strip()
             headlines_by_id.setdefault(obs.exploration_id, {})[key] = clause
             if gain is not None:
                 gains_by_id.setdefault(obs.exploration_id, {})[key] = (gain, clause)

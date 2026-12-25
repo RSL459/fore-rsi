@@ -677,30 +677,30 @@ class CodexAgentRuntime(AgentRuntime):
     ) -> bool:
         """Return whether this Codex member owns an active, stashed, or archived native thread."""
         record = cls.member_file_path(workflow_directory, workgroup_name, agent_name, ".id")
-        try:
+        with suppress(OSError, sqlite3.Error, ValueError):
             if member_thread_id(workflow_directory, record) is not None:
                 return True
-        except ValueError:
-            pass
         base = record.with_suffix("")
         parent = base.parent
-        if parent.is_dir():
-            if (
-                any(parent.glob(f"{base.name}.scope-*.id"))
-                or (parent / f"{base.name}.history-ids").is_file()
-            ):
-                return True
-            sessions_mirror = parent / "sessions"
-            if record.is_file() and sessions_mirror.is_dir():
-                saved_id = record.read_text(encoding="utf-8", errors="replace").strip()
-                if saved_id and find_mirrored_codex_rollouts(sessions_mirror, (saved_id,)):
+        with suppress(OSError):
+            if parent.is_dir():
+                if (
+                    any(parent.glob(f"{base.name}.scope-*.id"))
+                    or (parent / f"{base.name}.history-ids").is_file()
+                ):
                     return True
-        with open_thread_index() as index:
+                sessions_mirror = parent / "sessions"
+                if record.is_file() and sessions_mirror.is_dir():
+                    saved_id = record.read_text(encoding="utf-8", errors="replace").strip()
+                    if saved_id and find_mirrored_codex_rollouts(sessions_mirror, (saved_id,)):
+                        return True
+        with suppress(OSError, sqlite3.Error), open_thread_index() as index:
             row = index.execute(
                 "SELECT 1 FROM codex_thread_history WHERE workflow = ? AND member = ? LIMIT 1",
                 (str(workflow_directory), record.name),
             ).fetchone()
-        return row is not None
+            return row is not None
+        return False
 
     def has_saved_conversation(self) -> bool:
         """Return whether this Codex member currently has an active thread in `codex_threads`."""

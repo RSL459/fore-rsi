@@ -26,7 +26,7 @@ from urllib.parse import quote
 
 from loguru import logger
 
-from forersi.utils.paths import replace_path, write_private_text
+from forersi.utils.paths import remove_directory_tree, replace_path, write_private_text
 from forersi.workflow_runtimes.experiment_report import (
     EXPERIMENT_REPORT_FILENAME,
     EXPERIMENT_REPORT_MARKDOWN_FILENAME,
@@ -409,9 +409,7 @@ class ExplorationPool:
         exploration.active_work_seconds = item.active_work_seconds
         exploration.active_work_started_at_seconds = item.active_work_started_at_seconds
         exploration.evaluation_step = item.evaluation_step
-        is_settled_insert = (
-            item.status in SETTLED_EXPLORATION_STATUSES and not item.cleanup_pending
-        )
+        is_settled_insert = item.status in SETTLED_EXPLORATION_STATUSES and not item.cleanup_pending
         if is_settled_insert and self.on_settled is not None:
             with logger.catch(message="Exploration settled but settlement notification failed"):
                 self.on_settled()
@@ -639,6 +637,38 @@ class ExplorationPool:
             item = self.fetch_item(database, exploration_id)
             path = self.item_directory(exploration_id, item.name) / EXPLORATION_RECORD_FILENAME
             append_record_file(path, record_entry, undo)
+
+    def remove_unsettled_baseline(self) -> bool:
+        """Delete an unsettled `#0` row when zero derived nodes exist so a new team can recreate `#0`."""
+        if self.read_only or not self.database_path.is_file():
+            return False
+        removed_dir: Path | None = None
+        with self.write_transaction() as (database, _undo):
+            try:
+                baseline = self.fetch_item(database, BASELINE_ID)
+            except FileNotFoundError:
+                return False
+            if baseline.status in SETTLED_EXPLORATION_STATUSES:
+                return False
+            has_other = (
+                database.execute(
+                    "SELECT 1 FROM explorations WHERE exploration_id != ? LIMIT 1",
+                    (BASELINE_ID,),
+                ).fetchone()
+                is not None
+            )
+            if has_other:
+                return False
+            database.execute(
+                "DELETE FROM explorations WHERE exploration_id = ?",
+                (BASELINE_ID,),
+            )
+            self.active_work_span_counts.pop(BASELINE_ID, None)
+            self.closed_active_work_spans.pop(BASELINE_ID, None)
+            removed_dir = self.item_directory(BASELINE_ID, baseline.name)
+        if removed_dir is not None and removed_dir.is_dir():
+            remove_directory_tree(removed_dir, ignore_errors=True)
+        return True
 
     def invalidate_measurements(
         self,

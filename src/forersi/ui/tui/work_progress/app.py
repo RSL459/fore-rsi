@@ -245,6 +245,7 @@ class WorkProgressApp(App[str | None], inherit_bindings=False):
         self.last_pause_toast_at = 0.0
         self.resuming_session = False
         self.stopping_mode: Literal["pause", "finish"] | None = None
+        self.root_stopping_mode: Literal["pause", "finish"] | None = None
 
         self.language_path = ui_language_path()
         self.language_mtime_ns: int | None = None
@@ -509,10 +510,23 @@ class WorkProgressApp(App[str | None], inherit_bindings=False):
             root_auto_resume=root_auto,
         )
 
+    @property
+    def effective_stopping_mode(self) -> Literal["pause", "finish"] | None:
+        """Return active pause/finish transition mode from either local UI action or host shutdown."""
+        if self.stopping_mode is not None:
+            return self.stopping_mode
+        if self.effective_root_workflow_state == WorkflowState.RUNNING:
+            return self.root_stopping_mode
+        return None
+
     def sidebar_workflow_status(self) -> str:
         """Return the canonical root workflow lifecycle token displayed in the left terminal sidebar."""
         state = self.effective_root_workflow_state
+        if self.effective_stopping_mode == "finish":
+            return "stopping"
         if state == WorkflowState.RUNNING and self.effective_root_task_stop is None:
+            if self.effective_stopping_mode == "pause":
+                return "pausing"
             return "running"
         if (diag := self.root_pause_diagnostic()) is not None:
             return diag.sidebar_token
@@ -901,6 +915,7 @@ class WorkProgressApp(App[str | None], inherit_bindings=False):
         self.root_standby_live = snapshot.root_standby_live
         self.root_stop_reason = snapshot.root_stop_reason
         self.root_task_stop = snapshot.root_task_stop
+        self.root_stopping_mode = snapshot.root_stopping_mode
 
         pause_diag = self.current_pause_diagnostic()
         current_masthead = pause_diag.short_masthead if pause_diag is not None else ""
@@ -955,7 +970,7 @@ class WorkProgressApp(App[str | None], inherit_bindings=False):
             root_task_stop=self.root_task_stop,
             root_workflow_state=self.root_workflow_state,
             root_diag=root_diag,
-            stopping_mode=self.stopping_mode,
+            stopping_mode=self.effective_stopping_mode,
             auto_resumed_sigs=self.auto_resumed_child_quota_sigs,
         )
 
@@ -1534,15 +1549,12 @@ class WorkProgressApp(App[str | None], inherit_bindings=False):
     async def sync_sidebar_resume_metadata(self) -> None:
         """Publish root workflow status, cross-page global alerts, nested catalog, and control tokens."""
         pause_resolution = self.resolve_pause_alerts()
+        stopping = self.effective_stopping_mode
         self.published_controls = await publish_sidebar_resume_metadata(
             self.root_session_directory,
-            can_resume=(
-                self.can_resume_session and not self.resuming_session and self.stopping_mode is None
-            ),
-            can_pause=self.can_pause_session and self.stopping_mode is None,
-            can_finish=(
-                self.can_finish_session and not self.resuming_session and self.stopping_mode is None
-            ),
+            can_resume=(self.can_resume_session and not self.resuming_session and stopping is None),
+            can_pause=self.can_pause_session and stopping is None,
+            can_finish=(self.can_finish_session and not self.resuming_session and stopping is None),
             workflow_status=self.sidebar_workflow_status(),
             budget_attention=self.sidebar_budget_attention(pause_resolution),
             alert_target=pause_resolution.global_alert_target,

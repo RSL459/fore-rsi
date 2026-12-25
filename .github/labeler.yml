@@ -1,0 +1,93 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the ForeRSI project
+#
+# Maps changed file paths to single-owner ForeRSI module labels via actions/labeler@v5.
+
+workflows:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "src/forersi/workflows/**"
+          - "tests/test_workflows_and_sidecars.py"
+
+runtimes:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "src/forersi/__init__.py"
+          - "src/forersi/py.typed"
+          - "src/forersi/workflow_runtimes/**"
+          - "src/forersi/utils/**"
+          - "tests/test_stores_and_git_lineage.py"
+          - "tests/test_check_and_maintain.py"
+
+harnesses:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "src/forersi/agent_runtimes/**"
+          - "tests/test_agent_runtimes.py"
+
+ui:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "src/forersi/ui/**"
+          - "tests/test_reporting_and_ui.py"
+
+terminal:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "terminal/**"
+
+reporting:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "src/forersi/reporting/**"
+
+knowledge:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "knowledge_bases/**"
+          - "skills/**"
+          - ".agents/skills/**"
+
+cli:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "src/forersi/__main__.py"
+          - "src/forersi/main.py"
+          - "src/forersi/config.py"
+          - "src/forersi/logging.py"
+          - "src/forersi/cli/**"
+          - "src/forersi/sessions/**"
+          - "tests/test_cli_and_discovery.py"
+          - "tests/test_sessions_and_portability.py"
+
+docs:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "docs/**"
+          - "site/**"
+          - "tasks/**"
+          - "README.md"
+          - "README_zh.md"
+          - "CONTRIBUTING.md"
+          - "CONTRIBUTING_zh.md"
+          - "CHANGELOG.md"
+          - "AGENTS.md"
+          - "CLAUDE.md"
+          - "CODE_OF_CONDUCT.md"
+          - "SECURITY.md"
+          - "CITATION.cff"
+          - "LICENSE"
+
+ci:
+  - changed-files:
+      - any-glob-to-any-file:
+          - ".github/**"
+          - ".gitignore"
+          - ".pre-commit-config.yaml"
+          - "scripts/**"
+          - "pyproject.toml"
+          - "setup.py"
+          - "MANIFEST.in"
+          - "uv.lock"
+          - "tests/__init__.py"
+          - "tests/conftest.py"

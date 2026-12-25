@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from contextlib import suppress
 from pathlib import Path
 from pkgutil import resolve_name
 from typing import TYPE_CHECKING
@@ -123,14 +124,15 @@ def find_saved_member_harnesses(
     def probe_candidate_name(target_name: str) -> list[tuple[float, CanonicalHarness]]:
         matches: list[tuple[float, CanonicalHarness]] = []
         for harness_key, storage_dir in HARNESS_STORAGE_DIRS.items():
-            if not (harnesses_root / storage_dir).is_dir():
-                continue
-            runtime_class = get_agent_runtime_class(harness_key)
-            if runtime_class.has_saved_member(workflow_directory, workgroup_name, target_name):
-                mtime = runtime_class.saved_member_mtime(
-                    workflow_directory, workgroup_name, target_name
-                )
-                matches.append((mtime, harness_key))
+            with suppress(OSError):
+                if not (harnesses_root / storage_dir).is_dir():
+                    continue
+                runtime_class = get_agent_runtime_class(harness_key)
+                if runtime_class.has_saved_member(workflow_directory, workgroup_name, target_name):
+                    mtime = runtime_class.saved_member_mtime(
+                        workflow_directory, workgroup_name, target_name
+                    )
+                    matches.append((mtime, harness_key))
         return matches
 
     found = probe_candidate_name(agent_name)

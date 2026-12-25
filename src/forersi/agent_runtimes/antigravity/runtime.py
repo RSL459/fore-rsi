@@ -1097,14 +1097,16 @@ class AntigravityAgentRuntime(AgentRuntime):
         conv_dir = agy_member_conversations_dir(id_path)
         base = id_path.with_suffix("")
         parent = base.parent
-        return (
-            id_path.is_file()
-            or cls.member_file_path(
-                workflow_directory, workgroup_name, agent_name, ".history-ids"
-            ).is_file()
-            or (conv_dir.is_dir() and any(conv_dir.iterdir()))
-            or (parent.is_dir() and any(parent.glob(f"{base.name}.scope-*.id")))
-        )
+        with suppress(OSError):
+            return (
+                id_path.is_file()
+                or cls.member_file_path(
+                    workflow_directory, workgroup_name, agent_name, ".history-ids"
+                ).is_file()
+                or (conv_dir.is_dir() and any(conv_dir.iterdir()))
+                or (parent.is_dir() and any(parent.glob(f"{base.name}.scope-*.id")))
+            )
+        return False
 
     def has_saved_conversation(self) -> bool:
         """Return whether this Antigravity member currently has an active `.id` to `--resume`."""

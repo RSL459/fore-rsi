@@ -1033,11 +1033,15 @@ class AgentRuntime(ABC):
         """Return the latest filesystem modification timestamp across this member's harness entries."""
         base = cls.member_file_path(workflow_directory, workgroup_name, agent_name)
         parent = base.parent
-        if not parent.is_dir():
+        try:
+            if not parent.is_dir():
+                return 0.0
+            entries = list(parent.iterdir())
+        except OSError:
             return 0.0
         latest = 0.0
         prefix = base.name
-        for entry in parent.iterdir():
+        for entry in entries:
             if entry.name == prefix or entry.name.startswith(f"{prefix}."):
                 try:
                     latest = max(latest, entry.stat().st_mtime)

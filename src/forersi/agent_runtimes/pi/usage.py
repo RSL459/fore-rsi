@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from contextlib import suppress
 from pathlib import Path
 
 from forersi.agent_runtimes.pricing import ModelPricing, int_field
@@ -43,12 +44,17 @@ def collect_pi_members(
     if not pi_dir.is_dir():
         return []
     results: list[MemberUsage] = []
-    for entry in sorted(pi_dir.iterdir()):
-        if not entry.is_dir():
-            continue
+    try:
+        entries = sorted(pi_dir.iterdir())
+    except OSError:
+        return []
+    for entry in entries:
         parsed = decode_member_entry(entry.name)
         if parsed is None or parsed[2] is not None:
             continue
+        with suppress(OSError):
+            if not entry.is_dir():
+                continue
         workgroup, agent, _ = parsed
         member = collect_single_pi_member(
             entry,
@@ -73,16 +79,28 @@ def collect_single_pi_member(
     pricing_sig: tuple[tuple[str, ModelPricing], ...] = (),
 ) -> MemberUsage | None:
     """Scan one Pi member directory (`archive-*.jsonl` + `session.jsonl`) incrementally."""
-    if not entry.is_dir():
+    try:
+        if not entry.is_dir():
+            return None
+        transcripts = resolve_pi_transcripts(entry)
+        if not transcripts:
+            return None
+        transcript_sigs: list[tuple[Path, tuple[int, int] | None]] = []
+        for tp in transcripts:
+            sig = stat_sig(tp)
+            if sig is None:
+                return None
+            transcript_sigs.append((tp, sig))
+        active_transcript = resolve_active_pi_transcript(entry)
+        active_resolved = active_transcript.resolve() if active_transcript is not None else None
+    except OSError:
         return None
+
     role = infer_role_name(agent, role_lookup)
-    transcripts = resolve_pi_transcripts(entry)
-    if not transcripts:
-        return None
     cache_key = (
         "pi",
         entry,
-        tuple((tp, stat_sig(tp)) for tp in transcripts),
+        tuple(transcript_sigs),
         role,
         pricing_sig,
     )
@@ -90,22 +108,24 @@ def collect_single_pi_member(
     if found:
         return cached_member
 
-    active_transcript = resolve_active_pi_transcript(entry)
-    active_resolved = active_transcript.resolve() if active_transcript is not None else None
     active_prompt_trace: PromptTokenTrace | None = None
     acc = MemberAccumulator(workgroup, agent, role, "pi")
     state_key = ("pi", pricing_sig)
-    for transcript in transcripts:
-        snap = update_incremental_jsonl_ledger(
-            transcript,
-            state_key=state_key,
-            harness="pi",
-            pricing_overrides=pricing_overrides,
-            apply_record=apply_pi_record,
-        )
-        acc.merge_model_usage(snap.by_model, snap.model_order)
-        if active_resolved is not None and transcript.resolve() == active_resolved:
-            active_prompt_trace = snap.prompt_trace
+    try:
+        for transcript in transcripts:
+            snap = update_incremental_jsonl_ledger(
+                transcript,
+                state_key=state_key,
+                harness="pi",
+                pricing_overrides=pricing_overrides,
+                apply_record=apply_pi_record,
+                strict_io=True,
+            )
+            acc.merge_model_usage(snap.by_model, snap.model_order)
+            if active_resolved is not None and transcript.resolve() == active_resolved:
+                active_prompt_trace = snap.prompt_trace
+    except OSError:
+        return None
 
     built = acc.build(active_prompt_trace=active_prompt_trace)
     kept = built if (built.usage.total_tokens > 0 or built.usage.cost_usd > 0.0) else None

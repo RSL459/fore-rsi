@@ -825,18 +825,24 @@ class PiAgentRuntime(AgentRuntime):
     ) -> bool:
         """Return whether this Pi member owns an active, stashed, or archived `.jsonl` conversation."""
         directory = cls.member_file_path(workflow_directory, workgroup_name, agent_name)
-        if not directory.is_dir():
+        try:
+            if not directory.is_dir():
+                return False
+            for entry in directory.iterdir():
+                with suppress(OSError):
+                    if (
+                        entry.is_file()
+                        and entry.suffix == ".jsonl"
+                        and (
+                            entry.name == "session.jsonl"
+                            or entry.name.startswith("scope-")
+                            or entry.name.startswith("archive-")
+                        )
+                    ):
+                        return True
+        except OSError:
             return False
-        return any(
-            entry.is_file()
-            and entry.suffix == ".jsonl"
-            and (
-                entry.name == "session.jsonl"
-                or entry.name.startswith("scope-")
-                or entry.name.startswith("archive-")
-            )
-            for entry in directory.iterdir()
-        )
+        return False
 
     def has_saved_conversation(self) -> bool:
         """Return whether this Pi member currently has an active `session.jsonl` to resume in place."""

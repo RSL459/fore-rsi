@@ -385,7 +385,7 @@ If runbooks inside the copied folder still point to paths from the previous host
 
 You do not need to wait for a round to finish before changing course. Message the Coordinator in plain language anytime:
 
-- Shift exploration priorities: Ask the Coordinator to retire low-yield branches, prioritize a new mechanism, or toggle elastic concurrency slots.
+- Shift exploration priorities: Ask the Coordinator to retire low-yield branches, queue new technical leads (available Explorers pick them up in order as slots free up), or toggle elastic concurrency slots.
 - Update budgets and roles live: Press `b` in `Work progress` to change time, token, USD, or per-backend limits, role concurrency, assigned models, or quota auto-resume without restarting active agents (or ask the Coordinator in chat).
 - Built-in oversight and on-demand sidecars: Watchdog sleeps at zero idle tokens during healthy runs and wakes on physical progress anomalies to inspect raw diffs and exit codes, steer healthy slots with new facts, reset drifted turns with clean Turn-1 briefings, and repair invalid pool records, while breakthrough knowledge notes are co-verified by Checker during promotion. You can also run `sidecar-watchdog` externally with `--reference`, or run `sidecar-knowledge` standalone to curate findings offline.
 

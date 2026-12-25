@@ -237,7 +237,11 @@ class CoordinatorAgent(BaseCoordinatorAgent):
         cleaned = direction.strip()
         if not cleaned:
             raise ToolError("`direction` must be non-empty.")
-        if cleaned not in workflow.checkpoint.requested_directions:
+        already_claimed = any(
+            s.active_item_id is None and s.suggested_direction == cleaned
+            for s in workflow.explorers.slots
+        )
+        if not already_claimed and cleaned not in workflow.checkpoint.requested_directions:
             workflow.checkpoint.requested_directions.append(cleaned)
         if suggested_parallel_explorers is not None and suggested_parallel_explorers >= 1:
             workflow.checkpoint.suggested_orthogonal_tracks = int(suggested_parallel_explorers)
@@ -619,6 +623,8 @@ class ExplorerAgent(BaseAgent):
         self.require_tool_submission("report_no_viable_direction")
         cleaned_reason = reason.strip()
         if self.bound_slot is not None:
+            # Consume a declined requested direction so queued follow-ups are not blocked behind it.
+            self.bound_slot.suggested_direction = None
             next_step = self.workflow.explorers.resolve_all_parked_impasse(
                 self.bound_slot,
                 reason=cleaned_reason,
@@ -709,7 +715,7 @@ class ExplorerAgent(BaseAgent):
                 if self.workflow.target_profile_path.is_file():
                     self.workflow.checkpoint.target_profile_baseline_calibrated = True
                 self.step_next_state = ExplorerStep.SELECT_DIRECTION
-                self.workflow.explorers.wake_all()
+            self.workflow.explorers.wake_all()
         else:
             self.step_next_state = ExplorerStep.PREPARE_BASELINE
         return {"adopted_ids": committed_ids, "checker": checker_name}
@@ -863,6 +869,7 @@ class ExplorerAgent(BaseAgent):
             else:
                 self.workflow.experiments.notify_queue()
                 self.step_next_state = ExplorerStep.CONCLUDE_EXPLORATION
+            self.workflow.explorers.wake_all()
             return {"exploration_id": eid, "status": initial_status}
 
         has_parent_source = (
@@ -929,7 +936,7 @@ class ExplorerAgent(BaseAgent):
         slot.live_focus = None
         slot.feedback = None
         self.step_next_state = ExplorerStep.IMPLEMENT_AND_PROBE
-        self.workflow.explorers.wake_all()
+        self.workflow.explorers.wake_all(reconsider_parked=bool(validated_supersede_ids))
         return {
             "exploration_id": eid,
             "provisioned_from_parent_id": chosen_parent,
@@ -1227,37 +1234,38 @@ class ExplorerAgent(BaseAgent):
             and self.workflow.has_team_experimenter()
         )
         if direct_full_queue:
-            if required_units is not None and required_units >= 1:
-                pre_updates["required_units"] = self._validate_requested_experiment_units(
-                    required_units,
-                    is_baseline=False,
-                    enforce_inventory_bound=True,
-                )
-            else:
-                self._validate_requested_experiment_units(
-                    item.required_units,
-                    is_baseline=False,
-                    enforce_inventory_bound=True,
-                )
+            pre_updates["required_units"] = self._validate_requested_experiment_units(
+                required_units
+                if required_units is not None and required_units >= 1
+                else item.required_units,
+                is_baseline=False,
+                enforce_inventory_bound=True,
+            )
             if target_metrics is not None:
                 pre_updates["target_metrics"] = target_metrics
             if spec_md:
                 pre_updates["experiment_spec"] = spec_md
-            if item.code_workspace_path and Path(item.code_workspace_path).is_dir():
-                pre_updates["submitted_workspace_fingerprint"] = await asyncio.to_thread(
-                    compute_workspace_fingerprint,
-                    Path(item.code_workspace_path),
-                )
-            item_for_full = item.model_copy(
-                update={
-                    "required_units": pre_updates.get("required_units", item.required_units),
-                    "target_metrics": pre_updates.get("target_metrics", item.target_metrics),
-                    "experiment_spec": spec_md,
-                }
+            expected_fp = (
+                item.verified_workspace_fingerprint or item.submitted_workspace_fingerprint
             )
+            fingerprint = (
+                await asyncio.to_thread(
+                    compute_workspace_fingerprint, Path(item.code_workspace_path)
+                )
+                if item.code_workspace_path and Path(item.code_workspace_path).is_dir()
+                else None
+            )
+            if not fingerprint or not expected_fp or fingerprint != expected_fp:
+                raise ToolError(
+                    "Direct full promotion (`queue_full_directly=True`) requires the measured "
+                    "checkout to remain unchanged. Omit `queue_full_directly` to re-enter "
+                    "`IMPLEMENT_AND_PROBE` and probe workspace changes before resubmitting."
+                )
+            pre_updates["submitted_workspace_fingerprint"] = fingerprint
+            next_item = item.model_copy(update=pre_updates)
             try:
                 self.workflow.validate_exploration_submission(
-                    item_for_full,
+                    next_item,
                     record_markdown=record_md or item.description,
                     experiment_spec=spec_md,
                     evaluation_mode="full",

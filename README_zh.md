@@ -266,10 +266,20 @@ ForeRSI 把自主改进拆成三个衔接的层次，并从效果（目标指标
 - 微信交流群：扫描下方二维码加入 ForeRSI 社区交流群。
 - 问题反馈与案例提交：通过 [GitHub Issues 模板](https://github.com/shiweijiezero/fore-rsi/issues/new/choose)提交 Bug、新功能提案或可复现实验案例。
 - 更新记录：各版本变更见 [CHANGELOG.md](CHANGELOG.md)。
-- 参与贡献与规范：开发前置与提交流程见 [CONTRIBUTING_zh.md](CONTRIBUTING_zh.md)，同时遵守[行为准则](CODE_OF_CONDUCT.md)与[安全策略](SECURITY.md)。感谢所有[贡献者](https://github.com/shiweijiezero/fore-rsi/graphs/contributors)。
+- 参与贡献与规范：开发前置与提交流程见 [CONTRIBUTING_zh.md](CONTRIBUTING_zh.md)，同时遵守[行为准则](CODE_OF_CONDUCT.md)与[安全策略](SECURITY.md)。
 
 <p align="center">
   <img src="docs/assets/wechat-group.png" alt="ForeRSI 开源社区微信交流群二维码" width="220">
+</p>
+
+### 社区贡献者
+
+感谢每一位提交代码、工作流、问题反馈、评测案例与文档改进的社区伙伴，每一次参与都在让开源 Agent 团队变得更扎实好用。
+
+<p align="center">
+  <a href="https://github.com/shiweijiezero/fore-rsi/graphs/contributors">
+    <img src="https://contrib.rocks/image?repo=shiweijiezero/fore-rsi" alt="ForeRSI 社区贡献者">
+  </a>
 </p>
 
 ## 学术引用

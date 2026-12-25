@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the ForeRSI project
+#
+# Organizes automatically generated GitHub Release notes by module label.
+
+changelog:
+  exclude:
+    labels:
+      - duplicate
+  categories:
+    - title: Workflows
+      labels:
+        - workflows
+    - title: Core Runtimes
+      labels:
+        - runtimes
+    - title: Agent Harnesses
+      labels:
+        - harnesses
+    - title: TUI and Web Viewers
+      labels:
+        - ui
+    - title: Built-in Terminal
+      labels:
+        - terminal
+    - title: Reporting
+      labels:
+        - reporting
+    - title: Knowledge Bases and Skills
+      labels:
+        - knowledge
+    - title: CLI and Sessions
+      labels:
+        - cli
+    - title: Documentation
+      labels:
+        - docs
+    - title: CI and Packaging
+      labels:
+        - ci
+    - title: Other Changes
+      labels:
+        - "*"

@@ -42,7 +42,7 @@ from forersi.workflow_runtimes.exploration_pool import (
     ExplorationPool,
 )
 
-from .checkpoint import checkpoint_file_path, load_checkpoint, save_checkpoint
+from .checkpoint import EvaluationMode, checkpoint_file_path, load_checkpoint, save_checkpoint
 from .promotion_hooks import HOOKS_DIR_NAME, publish_runtime_hook_alert
 
 if TYPE_CHECKING:
@@ -328,6 +328,7 @@ async def teardown_saved_checkpoint_leases(
     has_pool_db = (session_directory / EXPLORATIONS_DIR_NAME / EXPLORATION_DB_FILENAME).is_file()
     pool = ExplorationPool(session_directory) if has_pool_db and not retire else None
     results: list[tuple[str, bool, str]] = []
+    requeued_front: list[tuple[str, EvaluationMode]] = []
     for (eid, saved), (ok, summary) in zip(active_items, outcomes, strict=True):
         results.append((eid, ok, summary))
         if ok:
@@ -336,9 +337,16 @@ async def teardown_saved_checkpoint_leases(
                 with suppress(FileNotFoundError, OSError, ValueError):
                     if pool.get(eid).status == "experimenting":
                         pool.update(eid, status="queued_for_experiment")
+                        requeued_front.append((eid, saved.evaluation_mode or "full"))
         else:
             saved.interrupted = True
             saved.last_cleanup_status = summary
+    if requeued_front:
+        requeued_ids = {eid for eid, _ in requeued_front}
+        ckpt.queued_experiments = [
+            *requeued_front,
+            *(pair for pair in ckpt.queued_experiments if pair[0] not in requeued_ids),
+        ]
     with suppress(OSError, ValueError):
         save_checkpoint(session_directory, ckpt)
     return results
@@ -739,17 +747,15 @@ async def terminate_local_pid_tree(
 
 def is_pid_alive(pid: int | None) -> bool:
     """Return `True` when local `pid` exists and has not exited."""
-    if pid is None or pid <= 0:
+    if pid is None or isinstance(pid, bool) or pid <= 0:
         return False
+    # On Windows signal 0 is CTRL_C_EVENT and depends on the host console.
     try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
+        return psutil.pid_exists(pid)
     except PermissionError:
         return True
-    except OSError:
+    except (OSError, ValueError, OverflowError):
         return False
-    return True
 
 
 def contains_remote_ipv4_address(text: str) -> bool:

@@ -1035,6 +1035,7 @@ class TaskPoolWorkflow(BaseWorkflow):
                 self.stop_reason = self.operator_pause_reason
             mode = "paused"
         self.shutting_down = True
+        self.mark_session_stopping_mode("finish" if finish_task else "pause")
         self.task.close_submissions()
         self.stop_requested.set()
         self.coordinator_wake_event.set()

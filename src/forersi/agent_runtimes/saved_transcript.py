@@ -9,6 +9,7 @@ import asyncio
 import base64
 import json
 import re
+import sqlite3
 import tempfile
 from collections import OrderedDict
 from collections.abc import Callable, Collection, Mapping, Sequence
@@ -47,6 +48,7 @@ from forersi.agent_runtimes.usage_store import (
     infer_role_name,
     merge_codex_rollout_files,
     parse_member_seat_and_generation,
+    read_binding_text_strict,
     read_checkpoint_retired_records,
     workgroup_rank,
 )
@@ -421,26 +423,42 @@ def workgroup_order(workgroup_name: str) -> str:
     return str(workgroup_rank(workgroup_name))
 
 
+def _safe_mtime(path: Path) -> float:
+    """Return `path.stat().st_mtime`, or `0.0` when `path` is concurrently rotated or locked."""
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
 def discover_saved_members(session_directory: Path) -> set[tuple[str, str]]:
     """Return all `(workgroup_name, agent_name)` pairs that own saved harness conversations."""
     harnesses_root = (
         session_directory / WorkflowConfig.RUNTIME_DIR_NAME / WorkflowConfig.HARNESSES_DIR_NAME
     )
-    if not harnesses_root.is_dir():
+    try:
+        if not harnesses_root.is_dir():
+            return set()
+        subdirs = list(harnesses_root.iterdir())
+    except OSError:
         return set()
     candidates: set[tuple[str, str]] = set()
-    for subdir in harnesses_root.iterdir():
-        if not subdir.is_dir():
-            continue
+    for subdir in subdirs:
+        with suppress(OSError):
+            if not subdir.is_dir():
+                continue
         scan_dirs = [subdir, subdir / "conversations", subdir / "projects" / "agents"]
         for scan_dir in scan_dirs:
-            if not scan_dir.is_dir():
-                continue
-            for entry in scan_dir.iterdir():
-                parsed = decode_member_entry(entry.name)
-                if parsed is not None:
-                    candidates.add((parsed[0], parsed[1]))
-    if (harnesses_root / "codex").is_dir():
+            with suppress(OSError):
+                if not scan_dir.is_dir():
+                    continue
+                for entry in scan_dir.iterdir():
+                    parsed = decode_member_entry(entry.name)
+                    if parsed is not None:
+                        candidates.add((parsed[0], parsed[1]))
+    with suppress(OSError):
+        has_codex_dir = (harnesses_root / "codex").is_dir()
+    if has_codex_dir:
         # Break import cycle with agent_runtimes.codex.usage.
         from forersi.agent_runtimes.codex.usage import discover_codex_history_members
 
@@ -466,18 +484,22 @@ def list_saved_member_transcript_files(
     harnesses_root = (
         session_directory / WorkflowConfig.RUNTIME_DIR_NAME / WorkflowConfig.HARNESSES_DIR_NAME
     )
-    if harnesses_root.is_dir():
-        for harness_key, storage_dir in HARNESS_STORAGE_DIRS.items():
-            if harness_key not in harnesses and (harnesses_root / storage_dir).is_dir():
-                harnesses.append(harness_key)
+    with suppress(OSError):
+        if harnesses_root.is_dir():
+            for harness_key, storage_dir in HARNESS_STORAGE_DIRS.items():
+                if harness_key not in harnesses and (harnesses_root / storage_dir).is_dir():
+                    harnesses.append(harness_key)
 
     discovered: list[Path] = []
     seen: set[Path] = set()
 
     def add_path(candidate: Path) -> None:
-        if not candidate.is_file():
+        try:
+            if not candidate.is_file():
+                return
+            resolved = candidate.resolve()
+        except OSError:
             return
-        resolved = candidate.resolve()
         if resolved not in seen:
             seen.add(resolved)
             discovered.append(resolved)
@@ -503,55 +525,65 @@ def list_saved_member_transcript_files(
             history_path = runtime_cls.member_file_path(
                 session_directory, workgroup_name, agent_name, ".history-ids"
             )
-            if history_path.is_file():
-                for line in history_path.read_text(encoding="utf-8", errors="replace").splitlines():
-                    conversation_id = line.strip()
-                    if conversation_id and conversation_id not in root_conversation_ids:
-                        root_conversation_ids.append(conversation_id)
-            if id_path.parent.is_dir():
-                scope_files = sorted(
-                    id_path.parent.glob(f"{id_path.stem}.scope-*.id"),
-                    key=lambda p: p.stat().st_mtime if p.is_file() else 0.0,
-                )
-                for meta in scope_files:
-                    if meta.is_file():
-                        conversation_id = meta.read_text(encoding="utf-8", errors="replace").strip()
+            with suppress(OSError):
+                if history_path.is_file():
+                    for line in history_path.read_text(
+                        encoding="utf-8", errors="replace"
+                    ).splitlines():
+                        conversation_id = line.strip()
                         if conversation_id and conversation_id not in root_conversation_ids:
                             root_conversation_ids.append(conversation_id)
+            with suppress(OSError):
+                if id_path.parent.is_dir():
+                    scope_files = sorted(
+                        id_path.parent.glob(f"{id_path.stem}.scope-*.id"),
+                        key=_safe_mtime,
+                    )
+                    for meta in scope_files:
+                        with suppress(OSError):
+                            conversation_id = meta.read_text(
+                                encoding="utf-8", errors="replace"
+                            ).strip()
+                            if conversation_id and conversation_id not in root_conversation_ids:
+                                root_conversation_ids.append(conversation_id)
             conversations_directory = agy_member_conversations_dir(id_path)
-            if conversations_directory.is_dir():
-                owned_dirs = sorted(
-                    (entry for entry in conversations_directory.iterdir() if entry.is_dir()),
-                    key=lambda p: p.stat().st_mtime,
-                )
-                for owned_dir in owned_dirs:
-                    if owned_dir.name not in root_conversation_ids:
-                        root_conversation_ids.append(owned_dir.name)
-            if id_path.is_file():
-                active_id = id_path.read_text(encoding="utf-8", errors="replace").strip()
-                if active_id:
-                    if active_id in root_conversation_ids:
-                        root_conversation_ids.remove(active_id)
-                    root_conversation_ids.append(active_id)
+            with suppress(OSError):
+                if conversations_directory.is_dir():
+                    owned_dirs: list[Path] = []
+                    for entry in conversations_directory.iterdir():
+                        with suppress(OSError):
+                            if entry.is_dir():
+                                owned_dirs.append(entry)
+                    owned_dirs.sort(key=_safe_mtime)
+                    for owned_dir in owned_dirs:
+                        if owned_dir.name not in root_conversation_ids:
+                            root_conversation_ids.append(owned_dir.name)
+            with suppress(OSError):
+                if id_path.is_file():
+                    active_id = id_path.read_text(encoding="utf-8", errors="replace").strip()
+                    if active_id:
+                        if active_id in root_conversation_ids:
+                            root_conversation_ids.remove(active_id)
+                        root_conversation_ids.append(active_id)
             for conversation_id in root_conversation_ids:
-                if transcript_path := find_agy_transcript(
-                    conversation_id, agy_dir=id_path.parent, member_stem=id_path.stem
-                ):
-                    add_path(transcript_path)
+                with suppress(OSError):
+                    if transcript_path := find_agy_transcript(
+                        conversation_id, agy_dir=id_path.parent, member_stem=id_path.stem
+                    ):
+                        add_path(transcript_path)
         elif runtime_cls.harness_name == "pi":
             member_dir = runtime_cls.member_file_path(session_directory, workgroup_name, agent_name)
-            if member_dir.is_dir():
-                archived = sorted(
-                    [*member_dir.glob("scope-*.jsonl"), *member_dir.glob("archive-*.jsonl")],
-                    key=lambda p: p.stat().st_mtime if p.is_file() else 0.0,
-                )
-                for path in archived:
-                    add_path(path)
-                active_record = member_dir / "session.jsonl"
-                if active_record.is_file():
-                    add_path(active_record)
-                for path in sorted(member_dir.glob("*.jsonl")):
-                    add_path(path)
+            with suppress(OSError):
+                if member_dir.is_dir():
+                    archived = sorted(
+                        [*member_dir.glob("scope-*.jsonl"), *member_dir.glob("archive-*.jsonl")],
+                        key=_safe_mtime,
+                    )
+                    for path in archived:
+                        add_path(path)
+                    add_path(member_dir / "session.jsonl")
+                    for path in sorted(member_dir.glob("*.jsonl")):
+                        add_path(path)
         elif runtime_cls.harness_name == "claude":
             session_file = runtime_cls.member_file_path(
                 session_directory, workgroup_name, agent_name, ".session"
@@ -573,33 +605,32 @@ def list_saved_member_transcript_files(
                     and can_use_claude_transcript_link(Path(link), claude_dir=target_dir)
                 ):
                     candidates.append(Path(link))
-                if (
-                    isinstance(conversation_id := payload.get("id"), str)
-                    and conversation_id
-                    and target_dir.is_dir()
-                ):
-                    candidates.extend(
-                        match
-                        for match in sorted(target_dir.rglob(f"{conversation_id}.jsonl"))
-                        if "subagents" not in match.parts
-                    )
+                if isinstance(conversation_id := payload.get("id"), str) and conversation_id:
+                    with suppress(OSError):
+                        if target_dir.is_dir():
+                            candidates.extend(
+                                match
+                                for match in sorted(target_dir.rglob(f"{conversation_id}.jsonl"))
+                                if "subagents" not in match.parts
+                            )
 
             history_file = runtime_cls.member_file_path(
                 session_directory, workgroup_name, agent_name, ".history-sessions"
             )
-            if history_file.is_file():
-                for raw_line in history_file.read_text(
-                    encoding="utf-8", errors="replace"
-                ).splitlines():
-                    with suppress(ValueError):
-                        collect_claude_meta(json.loads(raw_line), claude_dir, claude_candidates)
-            if claude_dir.is_dir():
-                scope_sessions = sorted(
-                    claude_dir.glob(f"{session_file.stem}.scope-*.session"),
-                    key=lambda p: p.stat().st_mtime if p.is_file() else 0.0,
-                )
-                for meta_file in scope_sessions:
-                    if meta_file.is_file():
+            with suppress(OSError):
+                if history_file.is_file():
+                    for raw_line in history_file.read_text(
+                        encoding="utf-8", errors="replace"
+                    ).splitlines():
+                        with suppress(ValueError):
+                            collect_claude_meta(json.loads(raw_line), claude_dir, claude_candidates)
+            with suppress(OSError):
+                if claude_dir.is_dir():
+                    scope_sessions = sorted(
+                        claude_dir.glob(f"{session_file.stem}.scope-*.session"),
+                        key=_safe_mtime,
+                    )
+                    for meta_file in scope_sessions:
                         with suppress(OSError, ValueError):
                             collect_claude_meta(
                                 json.loads(meta_file.read_text(encoding="utf-8")),
@@ -607,29 +638,24 @@ def list_saved_member_transcript_files(
                                 claude_candidates,
                             )
             project_directory = claude_dir / "projects" / "agents" / session_file.stem
-            if project_directory.is_dir():
-                claude_candidates.extend(
-                    sorted(
-                        project_directory.glob("*.jsonl"),
-                        key=lambda p: p.stat().st_mtime if p.is_file() else 0.0,
+            with suppress(OSError):
+                if project_directory.is_dir():
+                    claude_candidates.extend(
+                        sorted(project_directory.glob("*.jsonl"), key=_safe_mtime)
                     )
-                )
-            if session_file.is_file():
-                with suppress(OSError, ValueError):
+            with suppress(OSError, ValueError):
+                if session_file.is_file():
                     collect_claude_meta(
                         json.loads(session_file.read_text(encoding="utf-8")),
                         claude_dir,
                         claude_candidates,
                     )
             for candidate in claude_candidates:
-                if not candidate.is_file():
-                    continue
-                existing = claude_by_name.get(candidate.name)
-                if existing is None:
-                    claude_by_name[candidate.name] = candidate
-                    continue
                 with suppress(OSError):
-                    if candidate.stat().st_size > existing.stat().st_size:
+                    if not candidate.is_file():
+                        continue
+                    existing = claude_by_name.get(candidate.name)
+                    if existing is None or candidate.stat().st_size > existing.stat().st_size:
                         claude_by_name[candidate.name] = candidate
             for claude_root in claude_by_name.values():
                 add_path(claude_root)
@@ -643,44 +669,88 @@ def list_saved_member_transcript_files(
             id_path = runtime_cls.member_file_path(
                 session_directory, workgroup_name, agent_name, ".id"
             )
-            native_rollouts = [
-                r for r in member_record_files(session_directory, id_path) if r.suffix == ".jsonl"
-            ]
-            mirrored_rollouts = find_mirrored_codex_rollouts(
-                id_path.parent / "sessions",
-                collect_mirrored_codex_thread_ids(id_path),
-            )
+            native_rollouts: list[Path] = []
+            with suppress(OSError, sqlite3.Error):
+                native_rollouts = [
+                    r
+                    for r in member_record_files(session_directory, id_path)
+                    if r.suffix == ".jsonl"
+                ]
+            mirrored_rollouts: list[Path] = []
+            with suppress(OSError):
+                mirrored_rollouts = find_mirrored_codex_rollouts(
+                    id_path.parent / "sessions",
+                    collect_mirrored_codex_thread_ids(id_path),
+                )
             for rollout in merge_codex_rollout_files(native_rollouts, mirrored_rollouts):
                 add_path(rollout)
 
-    discovered.sort(key=lambda p: p.stat().st_mtime if p.is_file() else 0.0)
+    discovered.sort(key=_safe_mtime)
     return discovered
 
 
-def collect_mirrored_codex_thread_ids(id_path: Path) -> list[str]:
+def collect_mirrored_codex_thread_ids(id_path: Path, *, strict: bool = False) -> list[str]:
     """Return chronological Codex `thread_id`s from `.history-ids`, `.scope-*.id`, and `.id`."""
     canonical_stem = id_path.name.split(".", 1)[0]
     parent_dir = id_path.parent
     thread_ids: list[str] = []
-    for history_file in (
-        parent_dir / f"{canonical_stem}.history-ids",
-        *sorted(parent_dir.glob(f"{canonical_stem}.scope-*.history-ids")),
-    ):
-        if history_file.is_file():
-            for raw_line in history_file.read_text(encoding="utf-8", errors="replace").splitlines():
-                clean_id = raw_line.strip()
-                if clean_id and clean_id not in thread_ids:
+    if strict:
+        raw_main_history, _ = read_binding_text_strict(parent_dir / f"{canonical_stem}.history-ids")
+        if raw_main_history:
+            for raw_line in raw_main_history.splitlines():
+                if (clean_id := raw_line.strip()) and clean_id not in thread_ids:
                     thread_ids.append(clean_id)
-    for candidate_file in (
-        *sorted(parent_dir.glob(f"{canonical_stem}.scope-*.id")),
-        parent_dir / f"{canonical_stem}.id",
-    ):
-        if candidate_file.is_file():
-            clean_id = candidate_file.read_text(encoding="utf-8", errors="replace").strip()
-            if clean_id:
+        for scoped_history in sorted(parent_dir.glob(f"{canonical_stem}.scope-*.history-ids")):
+            raw_scoped_history, _ = read_binding_text_strict(scoped_history)
+            if raw_scoped_history is None:
+                raise FileNotFoundError(scoped_history)
+            for raw_line in raw_scoped_history.splitlines():
+                if (clean_id := raw_line.strip()) and clean_id not in thread_ids:
+                    thread_ids.append(clean_id)
+        for scoped_id_file in sorted(parent_dir.glob(f"{canonical_stem}.scope-*.id")):
+            raw_scoped_id, _ = read_binding_text_strict(scoped_id_file)
+            if raw_scoped_id is None:
+                raise FileNotFoundError(scoped_id_file)
+            if clean_id := raw_scoped_id.strip():
                 if clean_id in thread_ids:
                     thread_ids.remove(clean_id)
                 thread_ids.append(clean_id)
+        raw_active_id, _ = read_binding_text_strict(parent_dir / f"{canonical_stem}.id")
+        if raw_active_id and (clean_id := raw_active_id.strip()):
+            if clean_id in thread_ids:
+                thread_ids.remove(clean_id)
+            thread_ids.append(clean_id)
+        return thread_ids
+
+    history_files: tuple[Path, ...] = ()
+    with suppress(OSError):
+        history_files = (
+            parent_dir / f"{canonical_stem}.history-ids",
+            *sorted(parent_dir.glob(f"{canonical_stem}.scope-*.history-ids")),
+        )
+    for history_file in history_files:
+        with suppress(OSError):
+            if history_file.is_file():
+                for raw_line in history_file.read_text(
+                    encoding="utf-8", errors="replace"
+                ).splitlines():
+                    clean_id = raw_line.strip()
+                    if clean_id and clean_id not in thread_ids:
+                        thread_ids.append(clean_id)
+    candidate_files: tuple[Path, ...] = ()
+    with suppress(OSError):
+        candidate_files = (
+            *sorted(parent_dir.glob(f"{canonical_stem}.scope-*.id")),
+            parent_dir / f"{canonical_stem}.id",
+        )
+    for candidate_file in candidate_files:
+        with suppress(OSError):
+            if candidate_file.is_file():
+                clean_id = candidate_file.read_text(encoding="utf-8", errors="replace").strip()
+                if clean_id:
+                    if clean_id in thread_ids:
+                        thread_ids.remove(clean_id)
+                    thread_ids.append(clean_id)
     return thread_ids
 
 

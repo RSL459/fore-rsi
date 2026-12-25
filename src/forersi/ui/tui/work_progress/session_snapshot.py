@@ -10,7 +10,7 @@ import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import cast
+from typing import Literal, cast
 
 from forersi.agent_runtimes.usage import (
     SessionUsageSummary,
@@ -113,6 +113,7 @@ class SessionViewSnapshot:
     root_stop_reason: str | None
     root_task_stop: TaskStop | None
     root_workflow_signature: tuple[int, int] | None
+    root_stopping_mode: Literal["pause", "finish"] | None
     resource_telemetry: ResourceTelemetrySnapshot
     inner_experiment_pulse: InnerExperimentPulse | None
     archive_stamp_sig: tuple[int, int] | None
@@ -348,6 +349,11 @@ class SessionPollCache:
             root_workflow,
             fallback_charts=False,
         )
+        root_stopping_mode = resolve_running_stopping_mode(
+            root_workflow,
+            root_workflow_state=root_workflow_state,
+            root_session_directory=self.root_session_directory,
+        )
 
         archive_stamp_sig = (
             file_stat_signature(progress_runtime_stamp_path(entry_archive_path))
@@ -387,6 +393,7 @@ class SessionPollCache:
             root_stop_reason=root_stop_reason,
             root_task_stop=root_task_stop,
             root_workflow_signature=root_workflow_signature,
+            root_stopping_mode=root_stopping_mode,
             resource_telemetry=resource_telemetry,
             inner_experiment_pulse=inner_experiment_pulse,
             archive_stamp_sig=archive_stamp_sig,
@@ -557,6 +564,31 @@ def parse_workflow_record(
     standby_live = bool(workflow.get("standby_live"))
     stop_reason = str(workflow["stop_reason"]) if workflow.get("stop_reason") else None
     return (workflow_name, supports_charts, state, standby_live, stop_reason)
+
+
+def resolve_running_stopping_mode(
+    workflow: Mapping[str, object] | None,
+    *,
+    root_workflow_state: WorkflowState | None,
+    root_session_directory: Path,
+) -> Literal["pause", "finish"] | None:
+    """Return active shutdown mode (`'pause'` or `'finish'`) while `root_workflow_state` is `RUNNING`."""
+    if root_workflow_state != WorkflowState.RUNNING:
+        return None
+    if workflow is not None:
+        raw_mode = workflow.get("stopping_mode")
+        if raw_mode == "finish":
+            return "finish"
+        if raw_mode == "pause":
+            return "pause"
+    stop_file = WorkflowRunner.stop_request_path(root_session_directory)
+    if stop_file.is_file():
+        try:
+            payload = stop_file.read_text(encoding="utf-8", errors="replace").strip().lower()
+        except OSError:
+            return "pause"
+        return "finish" if payload == "finish" else "pause"
+    return None
 
 
 def resolve_watchdog_reports_directory(

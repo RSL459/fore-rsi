@@ -88,7 +88,7 @@ Active development targets `main`. External contributors open pull requests from
 
 Keep each pull request focused on a single responsibility. Before changing public SDK interfaces, CLI flags, session storage schemas, role lifecycles, or permanent CI jobs, open an issue or `[Proposal] RFC: <short title>` so we can agree on the design first.
 
-Fill out [.github/PULL_REQUEST_TEMPLATE.md](.github/PULL_REQUEST_TEMPLATE.md) (or [.github/PULL_REQUEST_TEMPLATE_zh.md](.github/PULL_REQUEST_TEMPLATE_zh.md)), keeping `TLDR`, `Purpose`, and `Validation` and removing unused sections. Walk through the self-review passes in [docs/code-review.md](docs/code-review.md) before requesting review, and list only verification commands you actually ran.
+Fill out [.github/PULL_REQUEST_TEMPLATE.md](.github/PULL_REQUEST_TEMPLATE.md) (or [.github/PULL_REQUEST_TEMPLATE_zh.md](.github/PULL_REQUEST_TEMPLATE_zh.md)), keeping `TLDR`, `Purpose`, and `Validation` and removing unused sections. GitHub Actions applies module labels from [.github/labeler.yml](.github/labeler.yml) automatically based on changed paths when a pull request opens or updates. Walk through the self-review passes in [docs/code-review.md](docs/code-review.md) before requesting review, and list only verification commands you actually ran.
 
 ## Branch names and commit titles
 
@@ -110,7 +110,7 @@ Write pull request titles and commit messages in English using bracket tags (`[T
 [Docs] Add pull request templates and contributor guidelines
 
 Types:   [Feat] [Fix] [Docs] [Refactor] [Perf] [CI] [Chore]
-Modules: [Workflows] [Runtime] [TUI] [Terminal] [CLI] [Reporting]
+Modules: [Workflows] [Runtimes] [Harnesses] [UI] [Terminal] [Reporting] [Knowledge] [CLI]
 ```
 
 ## Community and security
