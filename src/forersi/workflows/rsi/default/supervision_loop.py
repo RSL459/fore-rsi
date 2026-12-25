@@ -1040,7 +1040,7 @@ def build_inner_launch_defaults(workflow: RsiDefaultWorkflow) -> dict[str, objec
     ]
     kb_paths = [str(kb.directory) for kb in extra_outer_kbs]
     for kb_path in kb_paths:
-        cli_tokens.extend(["--knowledge-base", kb_path])
+        cli_tokens.extend(["--knowledge", kb_path])
     defaults: dict[str, object] = {
         "workflow": workflow_target,
         "output_dir": output_dir,

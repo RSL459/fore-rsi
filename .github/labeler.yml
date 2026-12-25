@@ -44,7 +44,7 @@ reporting:
 knowledge:
   - changed-files:
       - any-glob-to-any-file:
-          - "knowledge_bases/**"
+          - "knowledge/**"
           - "skills/**"
           - ".agents/skills/**"
 

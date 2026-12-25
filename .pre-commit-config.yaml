@@ -63,7 +63,7 @@ repos:
           and subprocess.check_call(["uv", "sync", "--frozen", "--no-install-project", "--quiet"]);
           raise SystemExit(subprocess.call([sys.executable, "scripts/verify_local.py", "--hygiene-only"]))'
         language: system
-        files: ^(src/forersi/|scripts/|tests/|docs/|tasks/|skills/|knowledge_bases/|terminal/src/client/shell/sidebar_fore_rsi/|terminal/src/app/workflow_panes\.rs$|AGENTS\.md$|\.pre-commit-config\.yaml$)
+        files: ^(src/forersi/|scripts/|tests/|docs/|tasks/|skills/|knowledge/|terminal/src/client/shell/sidebar_fore_rsi/|terminal/src/app/workflow_panes\.rs$|AGENTS\.md$|\.pre-commit-config\.yaml$)
         pass_filenames: false
 
       - id: forersi-terminal-format

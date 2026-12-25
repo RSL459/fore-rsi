@@ -143,7 +143,7 @@ Four choices shape how your run executes:
 
 - Choose a workflow: Pass `--workflow task-default` for direct single-layer coding, competition, or ML tasks, or `--workflow task-inference` for single-layer LLM serving optimization (with built-in inference skills auto-mounted). Omit `--workflow` to run two-layer `rsi-default`, where an outer supervisor evolves workflow prompts and hooks live when recurring process bottlenecks appear.
 - Write `my-task.md`: State the target metric and fairness rules, the evaluation command writing outputs to `$ARTIFACTS_DIR`, local GPU limits or remote SSH plus `rsync` container access, and role concurrency with runtime or USD budgets (see [Write a task](docs/guide.md#write-a-task) and [Example Tasks](tasks/README.md)).
-- Mount skills and knowledge bases: Mentioning a skill or knowledge package inside `my-task.md` alone does not load an external path. Pass `--skill` or `--knowledge-base` with a folder path or a name stored under Git-ignored `local/skills/` and `local/knowledge_bases/` (or your user config directory) so ForeRSI snapshots them into `runtime/skills/` and `runtime/knowledge_bases/`. Once mounted, you can assign focused subsets per role or `Explorer` group in your task file (see [Mount custom and private skills](docs/guide.md#mount-custom-and-private-skills) and [Mount custom and private knowledge bases](docs/guide.md#mount-custom-and-private-knowledge-bases)).
+- Mount skills and knowledge: Mentioning a skill or knowledge package inside `my-task.md` alone does not load an external path. Pass `--skill` or `--knowledge` with a folder path or a name stored under Git-ignored `local/skills/` and `local/knowledge/` (or your user config directory) so ForeRSI snapshots them into `runtime/skills/` and `runtime/knowledge/`. Once mounted, you can assign focused subsets per role or `Explorer` group in your task file (see [Mount custom and private skills](docs/guide.md#mount-custom-and-private-skills) and [Mount custom and private knowledge](docs/guide.md#mount-custom-and-private-knowledge)).
 - Enable `--elastic-slots` on shared queues: When multiple `Explorer` directions share one bottleneck `Experimenter` rig or remote container, `--elastic-slots` opens up to 2x role slots so new branches keep coding while earlier branches wait for benchmarks.
 
 ### Inspect progress and control sessions
@@ -251,12 +251,12 @@ Browse the [Documentation Index](docs/README.md) or jump straight to a guide:
 
 | Guide | Contents |
 | --- | --- |
-| [User Guide](docs/guide.md) | Choosing workflows, writing task files, mounting custom skills and knowledge bases, configuring backends, and managing detached or elastic sessions |
+| [User Guide](docs/guide.md) | Choosing workflows, writing task files, mounting custom skills and knowledge, configuring backends, and managing detached or elastic sessions |
 | [CLI Reference](docs/cli.md) | Command syntax, `list` states, startup and logging options, exit codes, and session directory layout |
 | [Custom Workflows](docs/workflows.md) | Built-in workflow package map and tutorial for writing, checking, running, and packaging custom Python workflows |
 | [Example Tasks](tasks/README.md) | Runnable tasks for CPU House Prices, GPU SGLang inference, and RSI workflow evolution |
 | [Optional Skills](skills/README.md) | Public `skills/` and private `local/skills/` layout for mounting Agent Skills via `--skill` |
-| [Knowledge Bases](knowledge_bases/README.md) | Public `knowledge_bases/` and private `local/knowledge_bases/` layout for mounting read-only knowledge packages via `--knowledge-base` |
+| [Knowledge Packages](knowledge/README.md) | Public `knowledge/` and private `local/knowledge/` layout for mounting read-only knowledge packages via `--knowledge` |
 | [Contributing](CONTRIBUTING.md) | Source build prerequisites, verification checks, packaging, and pull request workflow |
 
 ## Community and contributing
@@ -278,7 +278,7 @@ Thank you to everyone who has contributed code, workflows, issue reports, reprod
 
 <p align="center">
   <a href="https://github.com/shiweijiezero/fore-rsi/graphs/contributors">
-    <img src="https://contrib.rocks/image?repo=shiweijiezero/fore-rsi" alt="ForeRSI contributors">
+    <img src="https://contrib.rocks/image?repo=shiweijiezero/fore-rsi&columns=16" height="44" alt="ForeRSI contributors">
   </a>
 </p>
 

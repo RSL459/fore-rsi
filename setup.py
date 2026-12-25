@@ -151,12 +151,12 @@ def collect_packaged_skills_data_files(project_root: Path) -> list[tuple[str, li
     return collect_packaged_tree_data_files(project_root, "skills", "share/forersi/skills")
 
 
-def collect_packaged_knowledge_bases_data_files(project_root: Path) -> list[tuple[str, list[str]]]:
-    """Collect relative files under `knowledge_bases/` grouped under `share/forersi/knowledge_bases`."""
+def collect_packaged_knowledge_data_files(project_root: Path) -> list[tuple[str, list[str]]]:
+    """Collect relative files under `knowledge/` grouped under `share/forersi/knowledge`."""
     return collect_packaged_tree_data_files(
         project_root,
-        "knowledge_bases",
-        "share/forersi/knowledge_bases",
+        "knowledge",
+        "share/forersi/knowledge",
     )
 
 
@@ -203,7 +203,7 @@ setup(
             ],
         ),
         *collect_packaged_skills_data_files(root),
-        *collect_packaged_knowledge_bases_data_files(root),
+        *collect_packaged_knowledge_data_files(root),
     ],
     rust_extensions=[
         RustExtension(

@@ -35,7 +35,7 @@ from forersi.utils.prompt_renderer import (
 )
 from forersi.workflow_runtimes.agent_scheduler import AgentAllocation
 from forersi.workflow_runtimes.base_workflow import BaseWorkflow
-from forersi.workflow_runtimes.knowledge_bases import (
+from forersi.workflow_runtimes.knowledge import (
     ResolvedKnowledgeBase,
     resolve_knowledge_base_specs,
 )

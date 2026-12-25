@@ -33,7 +33,7 @@ When invoked via `run_subworkflow`, the parent session binds automatically as th
 
 ## Inputs and outputs
 
-- Inputs: A curation goal (`--task` or Coordinator chat), optional `--reference` sessions (`explorations/lineage.sqlite3`, candidate workspaces, raw `artifacts/`, and transcripts), an optional `source_knowledge` baseline (accepting a built-in workflow name, a 5-tier knowledge package name from `local/knowledge_bases/` or `knowledge_bases/`, or an explicit directory path), and an optional `sync_target_dir` when authorized to write back to an external workflow, knowledge package, or repository tree.
+- Inputs: A curation goal (`--task` or Coordinator chat), optional `--reference` sessions (`explorations/lineage.sqlite3`, candidate workspaces, raw `artifacts/`, and transcripts), an optional `source_knowledge` baseline (accepting a built-in workflow name, a 5-tier knowledge package name from `local/knowledge/` or `knowledge/`, or an explicit directory path), and an optional `sync_target_dir` when authorized to write back to an external workflow, knowledge package, or repository tree.
 - Knowledge tree output: Validated `knowledge_base/knowledge/` (domain mechanisms) and `knowledge_base/meta-knowledge/` (research, evaluation, and engineering methodology) articles with synchronized `index.md` links inside the session directory and any approved `sync_target_dir`.
 - Review ledger: Batch progression tracked in `explorations/lineage.sqlite3`, `report.md`, and `Checker` audit notes.
 

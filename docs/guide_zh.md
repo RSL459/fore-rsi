@@ -189,17 +189,17 @@ forersi resume --session serving-opt --skill ./new-trace-skill --detach
 
 ## 挂载自定义与私有知识包
 
-启动时在命令行传入 `--knowledge-base`，ForeRSI 会将对应只读知识包物理快照至 `<session>/runtime/knowledge_bases/`，与单场会话运行期可写产出的 `<output-dir>/<session>/knowledge_base/` 清晰分开。Coordinator 在解析任务书时也会自动发现 `local/knowledge_bases/` 与 `knowledge_bases/` 下尚未挂载的可选知识包按需快照，`--reference` 接力会话则自动继承前序快照。内置工作流通过 `BaseWorkflow.knowledge_bases` 默认挂载配套知识包（`task-default` 挂载 `task-default`，`task-inference` 挂载 `task-inference` 与 `task-default`）。
+启动时在命令行传入 `--knowledge`，ForeRSI 会将对应只读知识包物理快照至 `<session>/runtime/knowledge/`，与单场会话运行期可写产出的 `<output-dir>/<session>/knowledge_base/` 清晰分开。Coordinator 在解析任务书时也会自动发现 `local/knowledge/` 与 `knowledge/` 下尚未挂载的可选知识包按需快照，`--reference` 接力会话则自动继承前序快照。内置工作流通过 `BaseWorkflow.knowledge_bases` 默认挂载配套知识包（`task-default` 挂载 `task-default`，`task-inference` 挂载 `task-inference` 与 `task-default`）。
 
-ForeRSI 按以下五级顺序查找 `--knowledge-base` 目标（双分支 `knowledge/index.md` 与 `meta-knowledge/index.md` 五段式结构说明见[知识包目录](../knowledge_bases/README_zh.md)）：
+ForeRSI 按以下五级顺序查找 `--knowledge` 目标（双分支 `knowledge/index.md` 与 `meta-knowledge/index.md` 五段式结构说明见[知识包目录](../knowledge/README_zh.md)）：
 
 | 存放位置 | Git 跟踪策略 | 典型用途 |
 | --- | --- | --- |
 | 显式路径（`./my-kb` 或 `/abs/path/to/kbs`） | 由调用方管理 | 直接挂载本地知识包目录，或传入父级分类目录自动展开其下全部叶子知识包 |
-| `local/knowledge_bases/` | 已由 `.gitignore` 忽略 | 在项目工作区内放置内部芯片参数、私有架构总结与调优经验，避免误提交（同名优先覆盖公共与内置包） |
-| 项目 `knowledge_bases/` | 由调用方管理 | 在自有项目仓库内共享团队公共知识包 |
-| `~/.config/forersi/knowledge_bases/`（Windows 为 `%APPDATA%\forersi\knowledge_bases`） | 仓库外部 | 在同一台机器的多个项目间复用个人或团队私有知识包 |
-| 随包内置 `knowledge_bases/` | 随仓库或安装包发行 | ForeRSI 内置的 `task-default`、`task-inference`、`rsi-default` 与 `forersi-maintain` 四套知识包 |
+| `local/knowledge/` | 已由 `.gitignore` 忽略 | 在项目工作区内放置内部芯片参数、私有架构总结与调优经验，避免误提交（同名优先覆盖公共与内置包） |
+| 项目 `knowledge/` | 由调用方管理 | 在自有项目仓库内共享团队公共知识包 |
+| `~/.config/forersi/knowledge/`（Windows 为 `%APPDATA%\forersi\knowledge`） | 仓库外部 | 在同一台机器的多个项目间复用个人或团队私有知识包 |
+| 随包内置 `knowledge/` | 随仓库或安装包发行 | ForeRSI 内置的 `task-default`、`task-inference`、`rsi-default` 与 `forersi-maintain` 四套知识包 |
 
 启动时可按包名或目录路径同时挂载多个知识包，也可在 `forersi resume` 恢复时向已有会话增量追加：
 
@@ -207,13 +207,13 @@ ForeRSI 按以下五级顺序查找 `--knowledge-base` 目标（双分支 `knowl
 forersi --session serving-opt \
   --workflow task-inference \
   --task my-task.md \
-  --knowledge-base sm90-serving \
-  --knowledge-base ./project-kb \
+  --knowledge sm90-serving \
+  --knowledge ./project-kb \
   --detach
 ```
 
 ```bash
-forersi resume --session serving-opt --knowledge-base ./new-comm-kb --detach
+forersi resume --session serving-opt --knowledge ./new-comm-kb --detach
 ```
 
 ### 按角色与 Explorer 分组差异化挂载知识包

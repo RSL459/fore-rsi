@@ -33,7 +33,7 @@ def parse_args(args: Sequence[str] | None = None) -> Config:
         "--reference",
     )
     arguments = coalesce_repeated_option(arguments, "--skill")
-    arguments = coalesce_repeated_option(arguments, "--knowledge-base")
+    arguments = coalesce_repeated_option(arguments, "--knowledge")
     if arguments == ["--version"]:
         print(f"forersi {version('forersi')}")
         raise SystemExit(0)
@@ -174,7 +174,8 @@ def coalesce_repeated_option(arguments: list[str], option_name: str) -> list[str
                 index += 1
             values = arguments[start + 1 : index]
         if not any(part.strip() for value in values for part in value.split(",")):
-            print(f"forersi: {option_name} requires at least one session name.", file=sys.stderr)
+            target_noun = "session name" if normalized_target == "--reference" else "value"
+            print(f"forersi: {option_name} requires at least one {target_noun}.", file=sys.stderr)
             raise SystemExit(2)
         groups.append((start, index, values))
 

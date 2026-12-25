@@ -25,14 +25,14 @@ Verify contracts and rendered prompts before running:
 forersi check --workflow task-default --task house-prices-cpu
 ```
 
-To adapt the exploration loop for a specific domain without rebuilding worker pools from scratch, subclass `TaskDefaultWorkflow` in your own Python package to layer `prompts_dirs` (`{% extends "task-default/..." %}`), `knowledge_bases` (or package-local `knowledge_base_dirs`), `extra_prompt_context()`, `extra_role_tools()`, or submission validation hooks. You can also mount extra packages from `local/knowledge_bases/` or `knowledge_bases/` via `--knowledge-base` or `Coordinator` `submit_task`, and shard subsets per `Explorer` seat via `AgentAllocation.knowledge_bases`. See [Custom Workflows](../../../../../docs/workflows.md) for the complete SDK tutorial.
+To adapt the exploration loop for a specific domain without rebuilding worker pools from scratch, subclass `TaskDefaultWorkflow` in your own Python package to layer `prompts_dirs` (`{% extends "task-default/..." %}`), `knowledge_bases` (or package-local `knowledge_base_dirs`), `extra_prompt_context()`, `extra_role_tools()`, or submission validation hooks. You can also mount extra packages from `local/knowledge/` or `knowledge/` via `--knowledge` or `Coordinator` `submit_task`, and shard subsets per `Explorer` seat via `AgentAllocation.knowledge_bases`. See [Custom Workflows](../../../../../docs/workflows.md) for the complete SDK tutorial.
 
 ## Inputs and outputs
 
 - Inputs: A `--task` file or Coordinator chat goal defining evaluation commands, fixed constraints, stop conditions, budgets, and team role counts, plus optional read-only `--reference` sessions for adopting a verified frontier node as `#0`, branching child explorations from prior snapshots, or importing `shared/` and `knowledge_base/` files.
 - Workspaces and exploration store: Isolated candidate Git checkouts under `workspaces/<id>-<slug>/`, per-node records and `artifacts/` under `explorations/<id>-<slug>/`, `explorations/lineage.sqlite3`, and `explorations/frontier_brief.md`.
 - Shared team artifacts: `shared/operator_intent.md`, `shared/target_profile.md`, `shared/research_corpus.md`, `shared/reference_landmarks.json`, `shared/experiment_runbook.md`, optional `shared/on_mature_promoted.py` post-promotion deliverable hook, and reusable `shared/` capability probes parameterized by workspace.
-- Deliverables and reports: Mounted `knowledge_bases/task-default/` snapshots under `runtime/knowledge_bases/` paired with session-promoted `knowledge_base/` articles co-verified on `mature` breakthroughs, post-check global deliverables published by `on_mature_promoted`, `report.md`, and SVG/PNG progress charts in `report_assets/`.
+- Deliverables and reports: Mounted `knowledge/task-default/` snapshots under `runtime/knowledge/` paired with session-promoted `knowledge_base/` articles co-verified on `mature` breakthroughs, post-check global deliverables published by `on_mature_promoted`, `report.md`, and SVG/PNG progress charts in `report_assets/`.
 
 ## Operating boundaries
 

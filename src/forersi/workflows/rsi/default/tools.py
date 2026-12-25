@@ -464,7 +464,7 @@ class SupervisorAgent(BaseAgent):
             if kb.slug != "rsi-default" and kb.name != "rsi-default"
         ]
         if extra_outer_kbs:
-            from forersi.workflow_runtimes.knowledge_bases import (
+            from forersi.workflow_runtimes.knowledge import (
                 resolve_knowledge_base_specs,
                 snapshot_session_knowledge_bases,
             )

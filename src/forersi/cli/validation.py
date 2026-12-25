@@ -22,7 +22,7 @@ RESUME_OVERRIDE_OPTIONS = frozenset(
     {
         "--workflow",
         "--skill",
-        "--knowledge-base",
+        "--knowledge",
         "--cache-dir",
         "--model",
         "--effort",
@@ -311,8 +311,8 @@ def validate_config(config: Config, arguments: Sequence[str]) -> None:
             raise SystemExit(2) from None
 
     if config.workflow.knowledge_bases:
-        # Lazy import to keep `--help`/`--version` CLI startup lightweight when `--knowledge-base` is omitted.
-        from forersi.workflow_runtimes.knowledge_bases import resolve_knowledge_base_specs
+        # Lazy import to keep `--help`/`--version` CLI startup lightweight when `--knowledge` is omitted.
+        from forersi.workflow_runtimes.knowledge import resolve_knowledge_base_specs
 
         try:
             resolved_kbs = resolve_knowledge_base_specs(

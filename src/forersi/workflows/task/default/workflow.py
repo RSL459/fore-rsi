@@ -53,7 +53,7 @@ from forersi.workflow_runtimes.exploration_pool import (
     ExplorationPool,
     ExplorationSubmission,
 )
-from forersi.workflow_runtimes.knowledge_bases import (
+from forersi.workflow_runtimes.knowledge import (
     snapshot_session_knowledge_bases,
 )
 from forersi.workflow_runtimes.loader import (

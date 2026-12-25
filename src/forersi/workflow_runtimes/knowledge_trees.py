@@ -172,7 +172,7 @@ def mirror_knowledge_tree(source_kb_dir: Path, target_kb_dir: Path) -> Path:
 
 def resolve_source_knowledge_dir(source: str) -> Path:
     """Resolve a knowledge package name, built-in workflow name, workflow/session directory, or `knowledge_base/` path."""
-    from forersi.workflow_runtimes.knowledge_bases import (
+    from forersi.workflow_runtimes.knowledge import (
         load_snapshotted_session_knowledge_bases,
         resolve_knowledge_base_specs,
     )

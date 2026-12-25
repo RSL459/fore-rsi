@@ -5,7 +5,7 @@ SPDX-FileCopyrightText: Copyright contributors to the ForeRSI project
 
 # `forersi-maintain`
 
-`ForersiMaintainWorkflow` (`--workflow forersi-maintain`) evolves ForeRSI's own core runtimes, CLI, TUI, built-in terminal, built-in workflows, knowledge packages, and documentation inside isolated Git worktrees. Mounting `knowledge_bases/forersi-maintain/` (`knowledge_bases = ("forersi-maintain",)`), it drives `Maintainer` through causal design, slice-by-slice implementation, fast real-data capability probes, and two-pass fresh blind `Checker` verification, sharing the same verification script and conventions as [.agents/skills/forersi-maintain/SKILL.md](../../../../../.agents/skills/forersi-maintain/SKILL.md).
+`ForersiMaintainWorkflow` (`--workflow forersi-maintain`) evolves ForeRSI's own core runtimes, CLI, TUI, built-in terminal, built-in workflows, knowledge packages, and documentation inside isolated Git worktrees. Mounting `knowledge/forersi-maintain/` (`knowledge_bases = ("forersi-maintain",)`), it drives `Maintainer` through causal design, slice-by-slice implementation, fast real-data capability probes, and two-pass fresh blind `Checker` verification, sharing the same verification script and conventions as [.agents/skills/forersi-maintain/SKILL.md](../../../../../.agents/skills/forersi-maintain/SKILL.md).
 
 Use `forersi-maintain` for autonomous repository maintenance, PR reviews, or folding verified `rsi-default` improvements (`shared/upstream_graduation.md`) back into the ForeRSI codebase.
 

@@ -106,7 +106,7 @@ forersi stop --ssh gpu-box --session sglang-opt
 | `--task PATH` / `NAME` | 无 | 启动 / 预检 | Markdown 任务文件路径或内置示例任务名（`house-prices-cpu`、`house-prices-cpu_zh`） |
 | `--reference SESSION [...]` | 无 | 启动 / 预检 | 以只读方式挂载一个或多个历史会话名或目录，支持空格、逗号或重复传参（详见[用户指南](guide_zh.md#延续历史会话与跨机迁移)） |
 | `--skill TARGET [...]` | 无 | 启动 / 恢复 / 预检 | 按短名、分类相对路径或本地目录路径挂载一个或多个可选 Agent Skill（检索 `local/skills/`、`<user_config_dir>/skills/` 与 `skills/`；仅在 `--task` 任务书里提名字不会加载技能）；支持传入父级分类目录展开全部叶子技能，自动快照至 `<session>/runtime/skills/`（`resume` 时增量追加），保留本机 CLI 默认技能，且不挂载至独立盲审 `Checker` 与 `check` 只读走查 |
-| `--knowledge-base TARGET [...]` | 无 | 启动 / 恢复 / 预检 | 按短名、分类相对路径或本地目录路径挂载一个或多个只读知识包（检索 `local/knowledge_bases/`、`knowledge_bases/` 与 `<user_config_dir>/knowledge_bases/`）；支持传入父级分类目录展开全部叶子知识包，校验双分支索引结构并快照至 `<session>/runtime/knowledge_bases/`（`resume` 时增量追加），且不挂载至独立盲审 `Checker` 与 `check` 只读走查 |
+| `--knowledge TARGET [...]` | 无 | 启动 / 恢复 / 预检 | 按短名、分类相对路径或本地目录路径挂载一个或多个只读知识包（检索 `local/knowledge/`、`knowledge/` 与 `<user_config_dir>/knowledge/`）；支持传入父级分类目录展开全部叶子知识包，校验双分支索引结构并快照至 `<session>/runtime/knowledge/`（`resume` 时增量追加），且不挂载至独立盲审 `Checker` 与 `check` 只读走查 |
 | `--harness {pi,codex,claude,agy}` | `pi` | 启动 / 预检 | 未按角色单独指定后端时的默认 CLI 后端（同时兼容 `antigravity` 全称） |
 | `--model STR` | 后端默认 | 启动 / 恢复 / 预检 | 入口角色（或 `check` 只读认知走查）使用的模型标识 |
 | `--effort {off,minimal,low,medium,high,xhigh,max}` | 后端默认 | 启动 / 恢复 / 预检 | 入口角色（或 `check` 只读认知走查）的推理强度档位 |
@@ -147,7 +147,7 @@ forersi stop --ssh gpu-box --session sglang-opt
 | --- | --- |
 | `0` | 命令正常完成、`--help`、`--version`，或 `forersi check` 第 1 层零违规且第 2 层三项支柱全部为 `READY`（或带 `--allow-risk` 确认放行 `RISK`） |
 | `1` | 登录取消、`forersi check` 未通过（第 1 层契约或 `shared/*.py` 语法违规、第 2 层任一支柱为 `BLOCKED`、源码行号引用校验失败、三支柱裁决表不完整、预检超时、触达 `--budget` 预算上限，或当前后端与模型不支持 `--budget`），或工作流运行时异常 |
-| `2` | 命令语法错误、参数组合冲突、`--skill` 或 `--knowledge-base` 未找到、结构不合法或短名存在多分类歧义，或会话目标不合法 |
+| `2` | 命令语法错误、参数组合冲突、`--skill` 或 `--knowledge` 未找到、结构不合法或短名存在多分类歧义，或会话目标不合法 |
 | `3` | `forersi check` 未传入 `--allow-risk` 时，第 2 层无 `BLOCKED` 阻断但至少一项支柱报告了 `RISK` 条件性风险 |
 | `128 + signal` | 进程收到系统信号终止：`129`（`SIGHUP`）、`130`（`SIGINT` / `Ctrl+C`）或 `143`（`SIGTERM`） |
 
@@ -175,7 +175,7 @@ forersi stop --ssh gpu-box --session sglang-opt
 | `<user_config_dir>/ui-language` | 保存 `Work progress` 界面语言偏好（`en` 或 `zh`） |
 | `<user_config_dir>/pricing.toml` | 自定义模型每百万 Token 美元单价覆盖表 |
 | `<user_config_dir>/skills/` | 供 `--skill` 检索的用户级私有 Agent Skill 目录 |
-| `<user_config_dir>/knowledge_bases/` | 供 `--knowledge-base` 检索的用户级私有知识包目录 |
+| `<user_config_dir>/knowledge/` | 供 `--knowledge` 检索的用户级私有知识包目录 |
 | `<user_state_dir>/sessions.sqlite3` | 记录 `--session` 短名称与本地会话目录的绑定索引 |
 | `<user_state_dir>/account_profiles/` | 目录隔离多账号配置、当前激活标记、额度状态记录与仅存摘要哈希的 1-Token 密钥验活缓存 |
 | `<user_state_dir>/subscription_quota/` | 本地缓存 5 分钟的各后端额度查询快照 |

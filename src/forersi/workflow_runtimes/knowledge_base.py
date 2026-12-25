@@ -190,7 +190,7 @@ class KnowledgeBase:
         builtin_roots: Sequence[Path] | None = None,
         on_update: Callable[[], None] | None = None,
     ) -> None:
-        """Bind `<session_directory>/knowledge_base` and read-only `builtin_roots` (auto-discovered from `<session>/runtime/knowledge_bases/` when `None`)."""
+        """Bind `<session_directory>/knowledge_base` and read-only `builtin_roots` (auto-discovered from `<session>/runtime/knowledge/` when `None`)."""
         self.session_directory = session_directory.resolve()
         self.directory = self.session_directory / KNOWLEDGE_BASE_DIR_NAME
         resolved_roots = (
@@ -1130,7 +1130,7 @@ def infer_knowledge_package_name(kb_root: Path) -> str:
 def discover_persisted_session_knowledge_roots(session_directory: Path) -> tuple[Path, ...]:
     """Discover read-only knowledge roots persisted inside `session_directory` without mutating disk."""
     from forersi.config import WorkflowConfig
-    from forersi.workflow_runtimes.knowledge_bases import (
+    from forersi.workflow_runtimes.knowledge import (
         is_knowledge_tree_leaf_dir,
         load_snapshotted_session_knowledge_bases,
     )
@@ -1171,7 +1171,7 @@ def discover_persisted_session_knowledge_roots(session_directory: Path) -> tuple
                         if isinstance(raw_entry, str) and raw_entry.strip():
                             add_if_valid(Path(raw_entry))
 
-    # 3. Session-snapshotted knowledge packages under `<session>/runtime/knowledge_bases/<slug>/`.
+    # 3. Session-snapshotted knowledge packages under `<session>/runtime/knowledge/<slug>/`.
     for snap in load_snapshotted_session_knowledge_bases(session_root):
         add_if_valid(snap.directory)
 

@@ -44,7 +44,7 @@ from forersi.utils.paths import (
 )
 from forersi.workflow_runtimes.activity_log import ActivityRecord, append_activity_record
 from forersi.workflow_runtimes.base_agent import AgentState
-from forersi.workflow_runtimes.knowledge_bases import (
+from forersi.workflow_runtimes.knowledge import (
     ResolvedKnowledgeBase,
     SnapshottedKnowledgeBase,
     discover_available_knowledge_bases,
@@ -433,7 +433,7 @@ class BaseWorkflow(ABC):
         )
 
     def _initialize_session_knowledge_bases(self) -> None:
-        """Resolve `cls.knowledge_bases`, custom `cls.knowledge_base_dirs`, and `config.knowledge_bases` into `<session>/runtime/knowledge_bases/`."""
+        """Resolve `cls.knowledge_bases`, custom `cls.knowledge_base_dirs`, and `config.knowledge_bases` into `<session>/runtime/knowledge/`."""
         has_existing = self.session_knowledge_bases_root.is_dir() and any(
             self.session_knowledge_bases_root.iterdir()
         )
@@ -489,6 +489,7 @@ class BaseWorkflow(ABC):
                 resolved_list,
                 additive=has_existing,
             )
+            self.session_knowledge_bases_root = session_knowledge_bases_root(self.session_directory)
         elif has_existing:
             self.session_knowledge_bases = load_snapshotted_session_knowledge_bases(
                 self.session_directory
@@ -514,7 +515,7 @@ class BaseWorkflow(ABC):
         *,
         working_directory: Path | None = None,
     ) -> tuple[SnapshottedKnowledgeBase, ...]:
-        """Additively snapshot `extra_specs` into `<session>/runtime/knowledge_bases/` and refresh live views."""
+        """Additively snapshot `extra_specs` into `<session>/runtime/knowledge/` and refresh live views."""
         if extra_specs:
             resolved_extra = resolve_knowledge_base_specs(
                 extra_specs,
@@ -525,6 +526,7 @@ class BaseWorkflow(ABC):
                 resolved_extra,
                 additive=True,
             )
+            self.session_knowledge_bases_root = session_knowledge_bases_root(self.session_directory)
             self._sync_scheduler_available_knowledge_bases()
             self.on_session_knowledge_bases_refreshed()
         return self.session_knowledge_bases
@@ -542,7 +544,7 @@ class BaseWorkflow(ABC):
         )
 
     def discoverable_optional_knowledge_bases(self) -> tuple[ResolvedKnowledgeBase, ...]:
-        """Return valid optional knowledge packages in `local/knowledge_bases/` and `knowledge_bases/` not yet snapshotted onto this session."""
+        """Return valid optional knowledge packages in `local/knowledge/` and `knowledge/` not yet snapshotted onto this session."""
         mounted_keys = {
             *(kb.slug.lower() for kb in self.session_knowledge_bases),
             *(kb.name.lower() for kb in self.session_knowledge_bases),
@@ -748,6 +750,9 @@ class BaseWorkflow(ABC):
                     self.session_directory,
                     inherited_kbs,
                     additive=True,
+                )
+                self.session_knowledge_bases_root = session_knowledge_bases_root(
+                    self.session_directory
                 )
                 self._sync_scheduler_available_knowledge_bases()
                 self.on_session_knowledge_bases_refreshed()

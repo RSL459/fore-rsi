@@ -7,12 +7,12 @@ SPDX-FileCopyrightText: Copyright contributors to the ForeRSI project
 
 `AGENTS.md` is the compact Turn-1 guide for coding agents working directly on ForeRSI (`CLAUDE.md` imports it directly). Keep `AGENTS.md` lean (`<= 12,000` bytes; hard limit `23,500` bytes checked by `scripts/verify_local.py --hygiene-only`) by placing deep topic standards in standalone files linked below.
 
-- Default maintenance flow: Coding agents inside `fore-rsi` follow the 3-step workflow and `scripts/verify_local.py` checks via [.agents/skills/forersi-maintain/SKILL.md](.agents/skills/forersi-maintain/SKILL.md) or `forersi run --workflow forersi-maintain` (skip only inside `outputs/<session>` on an external task).
-- Target branch: Active development targets `main`.
+- Default maintenance flow: Coding agents inside `fore-rsi` follow [.agents/skills/forersi-maintain/SKILL.md](.agents/skills/forersi-maintain/SKILL.md) and `scripts/verify_local.py` (or `forersi run --workflow forersi-maintain`; skip inside `outputs/<session>` on external tasks).
+- Target branch: `main`.
 
 ## Three-Layer RSI Design and General-Purpose Sidecars
 
-ForeRSI separates improvement across three vertical layers and cross-cutting `sidecar-*` subworkflows:
+ForeRSI separates improvement across three vertical layers and reusable `sidecar-*` subworkflows:
 
 - Task layer (`workflows/task/`: `--workflow task-default`, `task-inference`, or `--workflow <dir>`): Solves engineering, algorithm, or research goals and delivers a verified codebase, `report.md`, and session `knowledge_base/`.
 - Workflow layer (`workflows/rsi/`: `--workflow rsi-default`): Evolves a workflow package (`workflow.py`, `prompts/*.j2`, `knowledge_base/`, `README.md`) against task runs via `<inner>/runtime/.workflow-switch` (`<1ms` fault rollback) and `shared/upstream_graduation.md`.
@@ -29,7 +29,7 @@ ForeRSI separates improvement across three vertical layers and cross-cutting `si
 Conflict tie-breakers:
 - Truthfulness and correctness outrank brevity and single-turn speed.
 - Fast screening stops early only on primary physical disproof of a key premise; never declare an approach infeasible without disproof.
-- Stepping-stone acceptance (`adopted_conditions=[]`) covers verified correctness or evaluation-fidelity `fix bug` repairs (flagging bug-inflated ancestors for `Watchdog` recalibration), reusable infrastructure, clean reproductions, behavior-preserving decoupling, clean first-generation foundations of a higher-ceiling architecture or solver paradigm verified in `artifacts/`, or relative advances under shifted conditions, never half-trained runs, failed tweaks, or messy patches.
+- Stepping-stone acceptance (`adopted_conditions=[]`) covers verified correctness or evaluation-fidelity `fix bug` repairs (flagging bug-inflated ancestors for `Watchdog` recalibration), reusable infrastructure, clean reproductions, behavior-preserving decoupling, clean first-generation foundations of a higher-ceiling solver paradigm verified in `artifacts/`, or relative advances under shifted conditions, never half-trained runs, failed tweaks, or messy patches.
 
 ## Standalone Topic Standards (Read When Relevant)
 
@@ -46,15 +46,15 @@ Keep only entry points, shared config, logging setup, lazy SDK exports, and PEP 
 
 - `src/forersi/cli/`, `main.py`: CLI parsing, boundary validation (`cli/validation.py`, exit code `2`), and command dispatch.
 - `src/forersi/sessions/`: Detached host startup, resume/standby orchestration, session locks, SQLite registry, and `--ssh` streaming.
-- `src/forersi/workflow_runtimes/`: AST discovery, hygiene (`hygiene.py`), static/sandbox checker (`workflow_check/`), 5-tier `skills` and `knowledge_bases` resolution/snapshots, `StateGraph`, telemetry/Stigmergy snapshots, `Turn1Briefing` and `working_register.md` handoffs, scheduling, workgroups, subworkflows, 0-token monitoring, CoW workspaces, `SharedCache`, and SQLite/Git stores (zero workflow/repo policy).
-- `src/forersi/workflows/`, `knowledge_bases/`, `skills/`: `principles/`, layers `task/` (`task-default`, `task-inference`), `rsi/` (`rsi-default`), `maintain/` (`forersi-maintain`), and `sidecar/` (`sidecar-checker`, `sidecar-watchdog`, `sidecar-knowledge`), each with `README.md`, `workflow.py`, state/drivers, `tools.py`, and `prompts/`; paired with `knowledge_bases/` + `local/knowledge_bases/` (vs `<session>/knowledge_base/`) and `skills/` + `local/skills/`.
-- `src/forersi/agent_runtimes/`: Thin native CLI adapters (Pi, Codex, Claude Code, Antigravity), auth/install checks, usage/pricing, and loopback MCP (strictly for transactional state transitions, cross-workgroup wakeups, and shared store writes).
+- `src/forersi/workflow_runtimes/`: AST discovery, hygiene (`hygiene.py`), static/sandbox checker (`workflow_check/`), 5-tier `skills` and `knowledge` resolution/snapshots, `StateGraph`, telemetry/Stigmergy snapshots, `Turn1Briefing` and `working_register.md` handoffs, scheduling, workgroups, subworkflows, 0-token monitoring, CoW workspaces, `SharedCache`, and SQLite/Git stores (zero workflow/repo policy).
+- `src/forersi/workflows/`, `knowledge/`, `skills/`: `principles/`, layers `task/` (`task-default`, `task-inference`), `rsi/` (`rsi-default`), `maintain/` (`forersi-maintain`), and `sidecar/` (`sidecar-checker`, `sidecar-watchdog`, `sidecar-knowledge`), each with `README.md`, `workflow.py`, state/drivers, `tools.py`, and `prompts/`; paired with read-only `knowledge/` + `local/knowledge/` (`--knowledge`, distinct from per-session writable `<session>/knowledge_base/`) and `skills/` + `local/skills/` (`--skill`).
+- `src/forersi/agent_runtimes/`: Thin native CLI adapters (Pi, Codex, Claude Code, Antigravity), auth/install checks, usage/pricing, and loopback MCP (transactional state transitions, cross-workgroup wakeups, and shared store writes).
 - `src/forersi/reporting/`, `src/forersi/ui/`, `src/forersi/utils/`: Live `report.md`, `frontier_brief.md`, and PNG charts; read-only `TuiRunner` and Textual viewers; Jinja2 `prompt_renderer.py`, atomic `paths.py`, and cross-platform `process.py`.
-- `terminal/`: Built-in Rust terminal multiplexer and workspace server. Never place ForeRSI logic inside `terminal/vendor/`.
+- `terminal/`: Built-in Rust terminal multiplexer and workspace server (`terminal/vendor/` holds upstream crates only).
 
 ## Local Verification and PR Authorization
 
-- Editable CLI: `uv tool install --python 3.13 -e .` (`--reinstall` after `pyproject.toml`, `setup.py`, or `terminal/` changes).
-- Shared local verification: `uv run --no-sync python scripts/verify_local.py` runs `pre-commit` (hygiene, Ruff, 3-OS `ty`), clean-room wheel build + `twine check --strict`, and `/tmp` `pytest tests/`, cleaning `dist/`, `build/`, `_site/`, and `*.egg-info`. Rely on that wheel E2E suite plus full-module causal logic checks (deleting `<3s` probes before commit); never add isolated unit tests, fake fixtures, or mocks to `tests/` (reviewers/Checkers never request unit tests and prune unit-test bloat).
-- Single blind review: skip spawning an author blind-review subagent when opening a PR for independent review; run one fresh read-only reviewer (passing only verbatim user goal, worktree, `git_base`, and principle paths) before delivering a major refactor directly without PR review.
-- Remote authorization: never run `git push` or `gh pr` unless explicitly instructed. Use bracket titles (`[Feat] [Workflows] ...`, no `Co-Authored-By`) and `.github/PULL_REQUEST_TEMPLATE.md` (`TLDR`, `Purpose`, `Validation`).
+- Editable CLI: `uv tool install --python 3.13 -e .` (`--reinstall` after `pyproject.toml`, `setup.py`, or `terminal/` edits).
+- Local verification: `uv run --no-sync python scripts/verify_local.py` runs `pre-commit` (hygiene, Ruff, 3-OS `ty`), clean-room wheel build + `twine check --strict`, and `/tmp` `pytest tests/`, cleaning `dist/`, `build/`, `_site/`, and `*.egg-info`. Rely on that wheel E2E suite plus full-module causal logic checks (delete `<3s` probes before commit); never add isolated unit tests, fake fixtures, or mocks to `tests/` (reviewers/Checkers never request unit tests and prune unit-test bloat).
+- Single blind review: skip spawning an author blind-review subagent when opening a PR; run one fresh read-only reviewer (passing only verbatim user goal, worktree, `git_base`, and principle paths) before delivering a major refactor directly without PR review.
+- Remote authorization: never run `git push` or `gh pr` unless instructed. Use bracket titles (`[Feat] [Workflows] ...`, no `Co-Authored-By`) and `.github/PULL_REQUEST_TEMPLATE.md` (`TLDR`, `Purpose`, `Validation`).

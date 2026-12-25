@@ -93,10 +93,10 @@ class WorkflowConfig:
         tuple[str, ...],
         arg(name="skill", prefix_name=False, help_behavior_hint=""),
     ] = ()
-    # Optional read-only knowledge base package name(s), category folder(s), or directory path(s) snapshotted into the session.
+    # Optional read-only knowledge package name(s), category folder(s), or directory path(s) snapshotted into the session.
     knowledge_bases: Annotated[
         tuple[str, ...],
-        arg(name="knowledge-base", prefix_name=False, help_behavior_hint=""),
+        arg(name="knowledge", prefix_name=False, help_behavior_hint=""),
     ] = ()
     # Agent CLI backend: pi, codex, claude, or agy.
     harness: Annotated[str | None, arg(prefix_name=False, help_behavior_hint="(default: pi)")] = (

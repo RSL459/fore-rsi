@@ -10,7 +10,7 @@ recursive-include docs/assets *.png *.svg
 recursive-include tasks *.md
 recursive-include tasks *.csv.gz *.txt
 graft skills
-graft knowledge_bases
+graft knowledge
 include src/forersi/py.typed src/forersi/ui/web/README.md
 graft src/forersi/workflows
 recursive-include src/forersi/reporting/templates *.j2

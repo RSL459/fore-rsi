@@ -32,9 +32,9 @@ For prebuilt wheels or virtual-environment `pip install -e .` instructions, see 
 | `src/forersi/__init__.py`, `py.typed` | Lazy-loaded public SDK exports (`BaseWorkflow`, `BaseAgent`, and top-level workflow and config classes) plus PEP 561 inline typing metadata. |
 | `src/forersi/cli/`, `main.py` | Command-line flag parsing, boundary checks (`cli/validation.py`, exit code `2`), and command dispatch. |
 | `src/forersi/sessions/` | Detached host startup, standby and resume flows (`host.py`), session locks, SQLite bindings (`manager.py`), and `--ssh` remote mirroring. |
-| `src/forersi/workflow_runtimes/` | Workflow-neutral runtime building blocks: workflow discovery (`loader.py`), five-tier `skills` and `knowledge_bases` resolution and session snapshotting, role scheduling, workgroups, subworkflows, zero-token monitoring, and `ExplorationPool` stores. |
+| `src/forersi/workflow_runtimes/` | Workflow-neutral runtime building blocks: workflow discovery (`loader.py`), five-tier `skills` and `knowledge` resolution and session snapshotting, role scheduling, workgroups, subworkflows, zero-token monitoring, and `ExplorationPool` stores. |
 | `src/forersi/workflows/` | Shared `principles/` and built-in task, RSI, maintenance, and sidecar workflow packages, each with its own `README.md` and `prompts/`. See [docs/workflows.md](docs/workflows.md) for custom workflows. |
-| `knowledge_bases/`, `skills/` | Packaged read-only knowledge packages (`task-default`, `task-inference`, `rsi-default`, `forersi-maintain`) and optional Agent Skills, paired with Git-ignored `local/knowledge_bases/` and `local/skills/` for private assets. |
+| `knowledge/`, `skills/` | Packaged read-only knowledge packages (`task-default`, `task-inference`, `rsi-default`, `forersi-maintain`) and optional Agent Skills, paired with Git-ignored `local/knowledge/` and `local/skills/` for private assets. |
 | `src/forersi/agent_runtimes/` | Native CLI adapters, sign-in checks, usage accounting, and loopback MCP transport (`tool_mcp.py`). |
 | `src/forersi/reporting/` | Live `report.md` and `explorations/frontier_brief.md` generation, comparison tables, and Matplotlib progress charts. |
 | `src/forersi/ui/tui/`, `src/forersi/ui/web/` | Terminal workspace management, the read-only Textual `Work progress` viewer, and the sibling read-only Web frontend package. |

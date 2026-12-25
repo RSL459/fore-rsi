@@ -32,9 +32,9 @@ uv tool install --python 3.13 --reinstall -e .
 | `src/forersi/__init__.py`、`py.typed` | 按需延迟加载的公开 SDK 导出（`BaseWorkflow`、`BaseAgent` 及顶层工作流与配置类）与 PEP 561 类型声明标记。 |
 | `src/forersi/cli/`、`main.py` | 命令行参数解析、入口边界校验（`cli/validation.py`，退出码 `2`）与命令分发。 |
 | `src/forersi/sessions/` | 独立工作流宿主启动、待命与恢复流程（`host.py`）、会话锁、SQLite 绑定（`manager.py`）与 `--ssh` 远程镜像。 |
-| `src/forersi/workflow_runtimes/` | 与具体工作流解耦的核心运行时：工作流发现（`loader.py`）、五级 `skills` 与 `knowledge_bases` 解析及会话快照、角色配额调度、工作组、子工作流、零空闲 Token 监听与 `ExplorationPool` 存储。 |
+| `src/forersi/workflow_runtimes/` | 与具体工作流解耦的核心运行时：工作流发现（`loader.py`）、五级 `skills` 与 `knowledge` 解析及会话快照、角色配额调度、工作组、子工作流、零空闲 Token 监听与 `ExplorationPool` 存储。 |
 | `src/forersi/workflows/` | 跨层原则 `principles/`，以及任务层、工作流层、基础设施层与通用子工作流包（各包同目录维护 `README.md` 与 `prompts/`）。自定义工作流见 [docs/workflows_zh.md](docs/workflows_zh.md)。 |
-| `knowledge_bases/`、`skills/` | 随包发行的只读知识包（`task-default`、`task-inference`、`rsi-default`、`forersi-maintain`）与可选 Agent Skill，并与 Git 忽略的私有目录 `local/knowledge_bases/` 和 `local/skills/` 对称配合。 |
+| `knowledge/`、`skills/` | 随包发行的只读知识包（`task-default`、`task-inference`、`rsi-default`、`forersi-maintain`）与可选 Agent Skill，并与 Git 忽略的私有目录 `local/knowledge/` 和 `local/skills/` 对称配合。 |
 | `src/forersi/agent_runtimes/` | 原生 Agent CLI 适配层、登录检查、用量统计与本地回环 MCP 通信（`tool_mcp.py`）。 |
 | `src/forersi/reporting/` | 实时 `report.md` 与 `explorations/frontier_brief.md` 生成、对比表与 Matplotlib 进展曲线。 |
 | `src/forersi/ui/tui/`、`src/forersi/ui/web/` | 终端工作区管理、只读的 Textual `Work progress` 进展查看界面及同级只读 Web 前端包。 |

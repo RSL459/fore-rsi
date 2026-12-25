@@ -1690,6 +1690,7 @@ def remote_path_has_session_internal_marker(raw_path: str, session_root: Path) -
         "/runtime/workflow_archive/",
         "/runtime/task/",
         "/runtime/skills/",
+        "/runtime/knowledge/",
         "/runtime/knowledge_bases/",
     ):
         if marker in normalized and normalized.rsplit(marker, 1)[1]:
@@ -1698,6 +1699,7 @@ def remote_path_has_session_internal_marker(raw_path: str, session_root: Path) -
         "portable_active_workflow",
         "portable_workflow",
         "skills",
+        "knowledge",
         "knowledge_bases",
     ):
         exact_marker = f"/runtime/{portable_dir}"

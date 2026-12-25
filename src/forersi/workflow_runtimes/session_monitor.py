@@ -1376,10 +1376,10 @@ def collect_target_accessible_directories(
     *,
     pool: ExplorationPool | None = None,
 ) -> tuple[Path, ...]:
-    """Return `<target_dir>`, its snapshotted `runtime/{skills,knowledge_bases}/` trees, and external `code_workspace_path` roots."""
+    """Return `<target_dir>`, its snapshotted `runtime/{skills,knowledge}/` trees, and external `code_workspace_path` roots."""
     if target_dir is None:
         return ()
-    from forersi.workflow_runtimes.knowledge_bases import (
+    from forersi.workflow_runtimes.knowledge import (
         load_snapshotted_session_knowledge_bases,
         session_knowledge_bases_root,
     )

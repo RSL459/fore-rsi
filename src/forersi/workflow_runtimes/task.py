@@ -354,8 +354,8 @@ class TaskSubmission(BaseModel):
     extra_knowledge_bases: list[str] = Field(
         default_factory=list,
         description=(
-            "Optional additional knowledge-base package names, category folders, or paths from "
-            "`local/knowledge_bases/` or `knowledge_bases/` to snapshot and mount dynamically onto "
+            "Optional additional knowledge package names, category folders, or paths from "
+            "`local/knowledge/` or `knowledge/` to snapshot and mount dynamically onto "
             "the session."
         ),
     )

@@ -46,11 +46,11 @@ from forersi.workflow_runtimes import workspace_change_ledger as ledger_mod
 from forersi.workflow_runtimes.experiment_report import EXPERIMENT_REPORT_FILENAME
 from forersi.workflow_runtimes.exploration_pool import ExplorationItem, ExplorationPool
 from forersi.workflow_runtimes.inflight_pulse import MemberInFlightPulse
-from forersi.workflow_runtimes.knowledge_base import KnowledgeBase
-from forersi.workflow_runtimes.knowledge_bases import (
+from forersi.workflow_runtimes.knowledge import (
     load_snapshotted_session_knowledge_bases,
     session_knowledge_bases_root,
 )
+from forersi.workflow_runtimes.knowledge_base import KnowledgeBase
 from forersi.workflow_runtimes.metric_comparisons import (
     BASELINE_ID,
     AnchorDelta,

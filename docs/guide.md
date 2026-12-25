@@ -7,7 +7,7 @@ SPDX-FileCopyrightText: Copyright contributors to the ForeRSI project
 
 English | [简体中文](guide_zh.md)
 
-Use this guide to choose the right workflow, write practical task files, mount custom or private skills and knowledge bases, sign in to all four CLI backends, manage detached or elastic runs, and inspect results in `Work progress` and `report.md`.
+Use this guide to choose the right workflow, write practical task files, mount custom or private skills and knowledge, sign in to all four CLI backends, manage detached or elastic runs, and inspect results in `Work progress` and `report.md`.
 
 - First install and starter demo: see [Quick start](../README.md#quick-start)
 - Commands, flags, exit codes, and files: see the [CLI Reference](cli.md)
@@ -189,19 +189,19 @@ Describe per-group focus areas and skill assignments plainly under `## Agent tea
 - Checker (1 slot, cross-family model) and Watchdog (1 slot)
 ```
 
-## Mount custom and private knowledge bases
+## Mount custom and private knowledge
 
-Pass `--knowledge-base` on the command line to snapshot read-only knowledge packages into `<session>/runtime/knowledge_bases/`, keeping curated domain and methodology references separate from the session's writable `<output-dir>/<session>/knowledge_base/` output folder. The Coordinator also discovers unmounted packages under `local/knowledge_bases/` and `knowledge_bases/` so your task file can request them dynamically, and `--reference` continuations inherit snapshotted packages automatically. Built-in workflows pre-mount their matching packages through `BaseWorkflow.knowledge_bases` (`task-default` mounts `task-default`, and `task-inference` mounts `task-inference` and `task-default`).
+Pass `--knowledge` on the command line to snapshot read-only knowledge packages into `<session>/runtime/knowledge/`, keeping curated domain and methodology references separate from the session's writable `<output-dir>/<session>/knowledge_base/` output folder. The Coordinator also discovers unmounted packages under `local/knowledge/` and `knowledge/` so your task file can request them dynamically, and `--reference` continuations inherit snapshotted packages automatically. Built-in workflows pre-mount their matching packages through `BaseWorkflow.knowledge_bases` (`task-default` mounts `task-default`, and `task-inference` mounts `task-inference` and `task-default`).
 
-ForeRSI searches five locations in priority order when resolving `--knowledge-base` targets (see [Knowledge Bases](../knowledge_bases/README.md) for the two-branch `knowledge/index.md` and `meta-knowledge/index.md` article structure):
+ForeRSI searches five locations in priority order when resolving `--knowledge` targets (see [Knowledge Packages](../knowledge/README.md) for the two-branch `knowledge/index.md` and `meta-knowledge/index.md` article structure):
 
 | Location | Git tracking | Typical use |
 | --- | --- | --- |
 | Explicit path (`./my-kb` or `/abs/path/to/kbs`) | Caller-managed | Mount a local knowledge package or expand a parent category folder to all leaf packages inside it |
-| `local/knowledge_bases/` | Ignored by `.gitignore` | Store proprietary hardware bounds, internal architecture notes, and private lessons without committing them (overrides same-named public packages) |
-| `knowledge_bases/` (project checkout) | Caller-managed | Share team knowledge packages inside your own project repository |
-| `~/.config/forersi/knowledge_bases/` (`%APPDATA%\forersi\knowledge_bases` on Windows) | Outside repo | Reuse personal or team private knowledge packages across projects on one machine |
-| Packaged `knowledge_bases/` | Bundled with ForeRSI | Built-in `task-default`, `task-inference`, `rsi-default`, and `forersi-maintain` packages |
+| `local/knowledge/` | Ignored by `.gitignore` | Store proprietary hardware bounds, internal architecture notes, and private lessons without committing them (overrides same-named public packages) |
+| `knowledge/` (project checkout) | Caller-managed | Share team knowledge packages inside your own project repository |
+| `~/.config/forersi/knowledge/` (`%APPDATA%\forersi\knowledge` on Windows) | Outside repo | Reuse personal or team private knowledge packages across projects on one machine |
+| Packaged `knowledge/` | Bundled with ForeRSI | Built-in `task-default`, `task-inference`, `rsi-default`, and `forersi-maintain` packages |
 
 Mount extra knowledge packages at launch or append new ones onto a saved session during `forersi resume`:
 
@@ -209,16 +209,16 @@ Mount extra knowledge packages at launch or append new ones onto a saved session
 forersi --session serving-opt \
   --workflow task-inference \
   --task my-task.md \
-  --knowledge-base sm90-serving \
-  --knowledge-base ./project-kb \
+  --knowledge sm90-serving \
+  --knowledge ./project-kb \
   --detach
 ```
 
 ```bash
-forersi resume --session serving-opt --knowledge-base ./new-comm-kb --detach
+forersi resume --session serving-opt --knowledge ./new-comm-kb --detach
 ```
 
-### Differentiate knowledge bases across Explorer groups
+### Differentiate knowledge across Explorer groups
 
 Just like skills, the Coordinator can shard mounted knowledge packages across working seats (`Checker` blind reviews and `forersi check` walkthroughs stay unmounted):
 
@@ -230,9 +230,9 @@ State per-group knowledge assignments alongside skills under `## Agent team`:
 ```markdown
 ## Agent team
 - Explorer (3 slots):
-    - 1 first-principles slot: mount only `task-default` knowledge base
-    - 1 kernel slot: mount `task-inference` and `sm90-serving` knowledge bases
-    - 1 full-context synthesis slot: mount all session knowledge bases
+    - 1 first-principles slot: mount only `task-default` knowledge package
+    - 1 kernel slot: mount `task-inference` and `sm90-serving` knowledge packages
+    - 1 full-context synthesis slot: mount all session knowledge packages
 ```
 
 ## Configure agent backends

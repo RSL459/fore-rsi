@@ -17,8 +17,8 @@ from pathlib import Path
 from forersi.utils.process import BACKGROUND_PROCESS_FLAGS
 from forersi.workflow_runtimes.base_workflow import BaseWorkflow
 from forersi.workflow_runtimes.hygiene import EXCLUDED_WALK_DIRECTORIES
+from forersi.workflow_runtimes.knowledge import resolve_knowledge_base_specs
 from forersi.workflow_runtimes.knowledge_base import KNOWLEDGE_BASE_DIR_NAME
-from forersi.workflow_runtimes.knowledge_bases import resolve_knowledge_base_specs
 from forersi.workflow_runtimes.loader import (
     collect_workflow_files,
     discover_builtin_workflows,

@@ -682,7 +682,7 @@ class AgentScheduler:
                     if not available_kbs_lower:
                         raise ValueError(
                             f"Role {name!r} allocation requested knowledge_bases {list(clean_kbs)}, "
-                            "but no session knowledge bases are mounted (pass --knowledge-base, "
+                            "but no session knowledge packages are mounted (pass --knowledge, "
                             "extra_knowledge_bases, or leave knowledge_bases empty)."
                         )
                     unknown_kbs = [

@@ -12,7 +12,7 @@ Choose a guide below based on what you want to do:
 | Guide | Purpose |
 | --- | --- |
 | [Quick Start](../README.md#quick-start) | Install `forersi`, launch your first task, detach to the background, and stop or delete a session |
-| [User Guide](guide.md) | Choose workflows, write tasks, mount custom skills and knowledge bases, sign in to CLI backends, and manage detached or elastic sessions |
+| [User Guide](guide.md) | Choose workflows, write tasks, mount custom skills and knowledge, sign in to CLI backends, and manage detached or elastic sessions |
 | [CLI Reference](cli.md) | Command syntax, `list` status tables, session and workflow flags, exit codes, and session directory layout |
 | [Custom Workflows](workflows.md) | Built-in workflow package map and step-by-step tutorial for writing, running, and packaging custom Python workflows |
 | [Example Tasks](../tasks/README.md) | Runnable tasks for local CPU House Prices modeling, SGLang GPU inference optimization, and RSI workflow evolution |

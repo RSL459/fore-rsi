@@ -11,14 +11,16 @@ arbitrary depth while preserving each session's writable `<session>/knowledge_ba
   nested beneath it.
 - Specs resolve in strict five-tier priority order:
     1. Explicit filesystem path (`./my-kb`, `../my-kb`, `/abs/path/to/kb`)
-    2. Workspace / repository private `local/knowledge_bases/` (Git-ignored)
-    3. Workspace / repository public `knowledge_bases/` (when distinct from packaged built-ins)
-    4. User-level `~/.config/forersi/knowledge_bases/` (`user_config_dir() / "knowledge_bases"`)
-    5. Packaged built-in `knowledge_bases/` (source checkout or wheel `share/forersi/knowledge_bases/`)
-- Active sessions snapshot mounted packages into `<session>/runtime/knowledge_bases/<slug>/` with
-  `<session>/runtime/knowledge_bases/manifest.json` so detached hosts, `forersi resume`, relocated
-  directories, `--ssh` delta mirrors, `--reference` continuations, offline `Work progress` TUI,
-  and `report.md` stay self-contained without dangling external links.
+    2. Workspace / repository private `local/knowledge/` (Git-ignored)
+    3. Workspace / repository public `knowledge/` (when distinct from packaged built-ins)
+    4. User-level `~/.config/forersi/knowledge/` (`user_config_dir() / "knowledge"`)
+    5. Packaged built-in `knowledge/` (source checkout or wheel `share/forersi/knowledge/`)
+- Active sessions snapshot mounted packages into `<session>/runtime/knowledge/<slug>/` with
+  `<session>/runtime/knowledge/manifest.json` (while reading pre-existing
+  `<session>/runtime/knowledge_bases/` snapshots seamlessly when `runtime/knowledge/` is absent)
+  so detached hosts, `forersi resume`, relocated directories, `--ssh` delta mirrors, `--reference`
+  continuations, offline `Work progress` TUI, and `report.md` stay self-contained without dangling
+  external links.
 """
 
 from __future__ import annotations
@@ -48,11 +50,11 @@ from forersi.workflow_runtimes.knowledge_trees import copy_knowledge_tree
 from forersi.workflow_runtimes.session_location import resolve_enclosing_git_root
 
 __all__ = [
-    "BUILTIN_KNOWLEDGE_BASES_DIR",
-    "KNOWLEDGE_BASES_MANIFEST_FILENAME",
+    "BUILTIN_KNOWLEDGE_DIR",
+    "KNOWLEDGE_MANIFEST_FILENAME",
     "LOCAL_DIR_NAME",
-    "PUBLIC_KNOWLEDGE_BASES_DIR_NAME",
-    "SESSION_KNOWLEDGE_BASES_DIR_NAME",
+    "PUBLIC_KNOWLEDGE_DIR_NAME",
+    "SESSION_KNOWLEDGE_DIR_NAME",
     "KnowledgeBaseOrigin",
     "ResolvedKnowledgeBase",
     "SnapshottedKnowledgeBase",
@@ -60,7 +62,7 @@ __all__ = [
     "discover_available_knowledge_bases",
     "is_knowledge_tree_leaf_dir",
     "load_snapshotted_session_knowledge_bases",
-    "packaged_builtin_knowledge_bases_roots",
+    "packaged_builtin_knowledge_roots",
     "resolve_builtin_knowledge_base_dir",
     "resolve_knowledge_base_specs",
     "session_knowledge_bases_manifest_path",
@@ -68,13 +70,12 @@ __all__ = [
     "snapshot_session_knowledge_bases",
 ]
 
-PUBLIC_KNOWLEDGE_BASES_DIR_NAME = "knowledge_bases"
+PUBLIC_KNOWLEDGE_DIR_NAME = "knowledge"
+_LEGACY_SESSION_KNOWLEDGE_DIR_NAME = "knowledge_bases"
 LOCAL_DIR_NAME = "local"
-SESSION_KNOWLEDGE_BASES_DIR_NAME = "knowledge_bases"
-KNOWLEDGE_BASES_MANIFEST_FILENAME = "manifest.json"
-BUILTIN_KNOWLEDGE_BASES_DIR = (
-    Path(__file__).resolve().parents[3] / PUBLIC_KNOWLEDGE_BASES_DIR_NAME
-).resolve()
+SESSION_KNOWLEDGE_DIR_NAME = "knowledge"
+KNOWLEDGE_MANIFEST_FILENAME = "manifest.json"
+BUILTIN_KNOWLEDGE_DIR = (Path(__file__).resolve().parents[3] / PUBLIC_KNOWLEDGE_DIR_NAME).resolve()
 
 _SLUG_CLEAN_RE = re.compile(r"[^a-z0-9_-]+")
 _SKIP_DIR_NAMES: frozenset[str] = frozenset(
@@ -115,7 +116,7 @@ class ResolvedKnowledgeBase:
 
 @dataclass(frozen=True, slots=True)
 class SnapshottedKnowledgeBase:
-    """One read-only knowledge package materialized inside `<session>/runtime/knowledge_bases/<slug>/`."""
+    """One read-only knowledge package materialized inside `<session>/runtime/knowledge/<slug>/`."""
 
     slug: str
     name: str
@@ -143,25 +144,28 @@ class SnapshottedKnowledgeBase:
 
 
 def session_knowledge_bases_root(session_directory: Path) -> Path:
-    """Return `<session>/runtime/knowledge_bases` holding snapshotted packages and `manifest.json`."""
-    return (
-        session_directory.expanduser().resolve()
-        / WorkflowConfig.RUNTIME_DIR_NAME
-        / SESSION_KNOWLEDGE_BASES_DIR_NAME
-    )
+    """Return `<session>/runtime/knowledge` (or pre-existing `<session>/runtime/knowledge_bases` when present)."""
+    runtime_dir = session_directory.expanduser().resolve() / WorkflowConfig.RUNTIME_DIR_NAME
+    preferred = runtime_dir / SESSION_KNOWLEDGE_DIR_NAME
+    if preferred.is_dir():
+        return preferred
+    legacy = runtime_dir / _LEGACY_SESSION_KNOWLEDGE_DIR_NAME
+    if legacy.is_dir():
+        return legacy
+    return preferred
 
 
 def session_knowledge_bases_manifest_path(session_directory: Path) -> Path:
-    """Return `<session>/runtime/knowledge_bases/manifest.json`."""
-    return session_knowledge_bases_root(session_directory) / KNOWLEDGE_BASES_MANIFEST_FILENAME
+    """Return `<session>/runtime/knowledge/manifest.json` (or legacy `runtime/knowledge_bases/manifest.json`)."""
+    return session_knowledge_bases_root(session_directory) / KNOWLEDGE_MANIFEST_FILENAME
 
 
 @functools.cache
-def _packaged_knowledge_bases_directory() -> Path | None:
-    """Locate packaged `share/forersi/knowledge_bases` via `importlib.metadata` across wheel installs."""
+def _packaged_knowledge_directory() -> Path | None:
+    """Locate packaged `share/forersi/knowledge` via `importlib.metadata` across wheel installs."""
     with suppress(importlib.metadata.PackageNotFoundError, OSError):
         dist = importlib.metadata.distribution("forersi")
-        marker = ("share", "forersi", PUBLIC_KNOWLEDGE_BASES_DIR_NAME)
+        marker = ("share", "forersi", PUBLIC_KNOWLEDGE_DIR_NAME)
         for entry in dist.files or ():
             parts = Path(str(entry)).parts
             for idx in range(len(parts) - len(marker) + 1):
@@ -176,12 +180,14 @@ def _packaged_knowledge_bases_directory() -> Path | None:
 
 
 @functools.cache
-def packaged_builtin_knowledge_bases_roots() -> tuple[Path, ...]:
-    """Locate packaged `knowledge_bases/` across editable checkouts and wheel installs."""
+def packaged_builtin_knowledge_roots() -> tuple[Path, ...]:
+    """Locate packaged `knowledge/` across editable checkouts and wheel installs."""
     candidates: list[Path] = []
-    if BUILTIN_KNOWLEDGE_BASES_DIR.is_dir():
-        candidates.append(BUILTIN_KNOWLEDGE_BASES_DIR)
-    if packaged_dir := _packaged_knowledge_bases_directory():
+    if (
+        BUILTIN_KNOWLEDGE_DIR.parent / "pyproject.toml"
+    ).is_file() and BUILTIN_KNOWLEDGE_DIR.is_dir():
+        candidates.append(BUILTIN_KNOWLEDGE_DIR)
+    if packaged_dir := _packaged_knowledge_directory():
         candidates.append(packaged_dir)
 
     data_prefixes = {
@@ -190,7 +196,7 @@ def packaged_builtin_knowledge_bases_roots() -> tuple[Path, ...]:
         Path(sysconfig.get_path("data")),
     }
     for prefix in sorted(data_prefixes, key=str):
-        installed = (prefix / "share" / "forersi" / PUBLIC_KNOWLEDGE_BASES_DIR_NAME).resolve()
+        installed = (prefix / "share" / "forersi" / PUBLIC_KNOWLEDGE_DIR_NAME).resolve()
         if installed.is_dir():
             candidates.append(installed)
 
@@ -207,11 +213,11 @@ def packaged_builtin_knowledge_bases_roots() -> tuple[Path, ...]:
 def resolve_builtin_knowledge_base_dir(package_name: str) -> Path:
     """Resolve a built-in knowledge package directory (`task-default`, `task-inference`, etc.)."""
     cleaned = package_name.strip().strip("/\\")
-    for root in packaged_builtin_knowledge_bases_roots():
+    for root in packaged_builtin_knowledge_roots():
         candidate = (root / cleaned).resolve()
         if candidate.is_dir():
             return candidate
-    return (BUILTIN_KNOWLEDGE_BASES_DIR / cleaned).resolve()
+    return (BUILTIN_KNOWLEDGE_DIR / cleaned).resolve()
 
 
 def candidate_knowledge_base_roots(
@@ -220,9 +226,9 @@ def candidate_knowledge_base_roots(
     """Return ordered `(origin, root_dir)` search roots (`local -> project -> user -> builtin`)."""
     cwd = (working_directory or Path.cwd()).expanduser().resolve()
     git_root = resolve_enclosing_git_root(cwd)
-    builtin_roots = packaged_builtin_knowledge_bases_roots()
+    builtin_roots = packaged_builtin_knowledge_roots()
     builtin_set = set(builtin_roots)
-    repo_root_candidate = BUILTIN_KNOWLEDGE_BASES_DIR.parent
+    repo_root_candidate = BUILTIN_KNOWLEDGE_DIR.parent
     source_repo_root = (
         repo_root_candidate if (repo_root_candidate / "pyproject.toml").is_file() else None
     )
@@ -253,12 +259,12 @@ def candidate_knowledge_base_roots(
             ordered.append((origin, resolved))
 
     for base in search_bases:
-        add_root("local", base / LOCAL_DIR_NAME / PUBLIC_KNOWLEDGE_BASES_DIR_NAME)
+        add_root("local", base / LOCAL_DIR_NAME / PUBLIC_KNOWLEDGE_DIR_NAME)
     for base in project_bases:
-        proj_kbs = (base / PUBLIC_KNOWLEDGE_BASES_DIR_NAME).resolve()
+        proj_kbs = (base / PUBLIC_KNOWLEDGE_DIR_NAME).resolve()
         if proj_kbs not in builtin_set:
             add_root("project", proj_kbs)
-    add_root("user", user_config_dir() / PUBLIC_KNOWLEDGE_BASES_DIR_NAME)
+    add_root("user", user_config_dir() / PUBLIC_KNOWLEDGE_DIR_NAME)
     for builtin_root in builtin_roots:
         add_root("builtin", builtin_root)
     return ordered
@@ -283,7 +289,7 @@ def resolve_knowledge_base_specs(
     Resolution flow:
         normalize & split comma/list specs
           --> Tier 1: explicit filesystem path (`./kb`, `/abs/kb`, or existing relative subpath)
-          --> Tiers 2..5: `local/knowledge_bases/` -> `knowledge_bases/` -> user config -> builtin
+          --> Tiers 2..5: `local/knowledge/` -> `knowledge/` -> user config -> builtin
           --> leaf package (`knowledge/index.md` | `meta-knowledge/index.md`) -> `validate_knowledge_tree`
           --> parent category folder -> deterministically expand all leaf packages beneath it
         [missing target, invalid tree, or cross-category bare-name ambiguity] --> raise `ValueError`
@@ -330,7 +336,7 @@ def discover_available_knowledge_bases(
     working_directory: Path | None = None,
     origins: Sequence[KnowledgeBaseOrigin] = ("local", "project", "user", "builtin"),
 ) -> tuple[ResolvedKnowledgeBase, ...]:
-    """Scan configured `knowledge_bases/` roots for valid leaf knowledge packages without mutating disk."""
+    """Scan configured `knowledge/` roots for valid leaf knowledge packages without mutating disk."""
     base_cwd = (working_directory or Path.cwd()).expanduser().resolve()
     allowed_origins = set(origins)
     discovered: list[ResolvedKnowledgeBase] = []
@@ -385,25 +391,47 @@ def snapshot_session_knowledge_bases(
     *,
     additive: bool = True,
 ) -> tuple[SnapshottedKnowledgeBase, ...]:
-    """Copy resolved knowledge packages into `<session>/runtime/knowledge_bases/<slug>/` + `manifest.json`."""
+    """Copy resolved knowledge packages into `<session>/runtime/knowledge/<slug>/` + `manifest.json`."""
     existing = load_snapshotted_session_knowledge_bases(session_directory) if additive else ()
     if not knowledge_bases and not existing:
         return ()
 
-    root = session_knowledge_bases_root(session_directory)
+    root = (
+        session_directory.expanduser().resolve()
+        / WorkflowConfig.RUNTIME_DIR_NAME
+        / SESSION_KNOWLEDGE_DIR_NAME
+    )
     root.mkdir(mode=0o755, parents=True, exist_ok=True)
     if not additive:
         for child in list(root.iterdir()):
-            if child.name == KNOWLEDGE_BASES_MANIFEST_FILENAME:
+            if child.name == KNOWLEDGE_MANIFEST_FILENAME:
                 child.unlink(missing_ok=True)
             elif child.is_dir() and not child.is_symlink():
                 remove_directory_tree(child)
 
-    by_slug: dict[str, SnapshottedKnowledgeBase] = {item.slug: item for item in existing}
+    by_slug: dict[str, SnapshottedKnowledgeBase] = {}
+    for item in existing:
+        migrated_dir = (root / item.slug).resolve()
+        if item.directory.resolve() != migrated_dir and is_knowledge_tree_leaf_dir(item.directory):
+            copy_knowledge_tree(item.directory, migrated_dir)
+        by_slug[item.slug] = (
+            item
+            if item.directory.resolve() == migrated_dir
+            else SnapshottedKnowledgeBase(
+                slug=item.slug,
+                name=item.name,
+                description=item.description,
+                domain_count=item.domain_count,
+                meta_count=item.meta_count,
+                directory=migrated_dir,
+                origin=item.origin,
+                source_directory=item.source_directory,
+            )
+        )
     by_source: dict[str, str] = {
-        item.source_directory: item.slug for item in existing if item.source_directory
+        item.source_directory: item.slug for item in by_slug.values() if item.source_directory
     }
-    by_name: dict[str, str] = {item.name.lower(): item.slug for item in existing}
+    by_name: dict[str, str] = {item.name.lower(): item.slug for item in by_slug.values()}
 
     for kb in knowledge_bases:
         src_str = str(kb.source_directory.resolve())
@@ -448,7 +476,7 @@ def snapshot_session_knowledge_bases(
 
     ordered = tuple(by_slug.values())
     manifest_payload = {
-        "knowledge_bases": [
+        "knowledge": [
             {
                 "slug": item.slug,
                 "name": item.name,
@@ -461,7 +489,7 @@ def snapshot_session_knowledge_bases(
             for item in ordered
         ]
     }
-    manifest_path = session_knowledge_bases_manifest_path(session_directory)
+    manifest_path = root / KNOWLEDGE_MANIFEST_FILENAME
     write_private_text(
         manifest_path,
         json.dumps(manifest_payload, ensure_ascii=False, indent=2) + "\n",
@@ -474,7 +502,7 @@ def snapshot_session_knowledge_bases(
 def load_snapshotted_session_knowledge_bases(
     session_directory: Path,
 ) -> tuple[SnapshottedKnowledgeBase, ...]:
-    """Load persisted `SnapshottedKnowledgeBase` records from `<session>/runtime/knowledge_bases/`."""
+    """Load persisted `SnapshottedKnowledgeBase` records from `<session>/runtime/knowledge/` (or legacy `runtime/knowledge_bases/`)."""
     root = session_knowledge_bases_root(session_directory)
     manifest_path = session_knowledge_bases_manifest_path(session_directory)
     if not root.is_dir():
@@ -487,7 +515,11 @@ def load_snapshotted_session_knowledge_bases(
             payload = json.loads(manifest_path.read_text(encoding="utf-8"))
         except (OSError, UnicodeError, json.JSONDecodeError):
             payload = None
-        entries = payload.get("knowledge_bases") if isinstance(payload, dict) else None
+        entries = (
+            payload.get("knowledge")
+            if isinstance(payload, dict) and isinstance(payload.get("knowledge"), list)
+            else (payload.get("knowledge_bases") if isinstance(payload, dict) else None)
+        )
         if isinstance(entries, list):
             for entry in entries:
                 if not isinstance(entry, dict):
@@ -527,7 +559,7 @@ def load_snapshotted_session_knowledge_bases(
 
     for child in sorted(root.iterdir()):
         if (
-            child.name == KNOWLEDGE_BASES_MANIFEST_FILENAME
+            child.name == KNOWLEDGE_MANIFEST_FILENAME
             or child.name in seen_slugs
             or not is_knowledge_tree_leaf_dir(child)
         ):
@@ -635,7 +667,7 @@ def _resolve_single_spec(
             ]
         searched = ", ".join(str(r) for _, r in roots) or str(base_cwd)
         raise ValueError(
-            f"Knowledge base {raw_spec!r} was not found under configured knowledge_bases directories ({searched})."
+            f"Knowledge package {raw_spec!r} was not found under configured knowledge directories ({searched})."
         )
 
     # Bare name: check Tiers 2..5 (`local -> project -> user -> builtin`) in strict priority order,
@@ -682,23 +714,42 @@ def _resolve_single_spec(
             )
             return [(origin, d, preferred) for d in expanded_dirs]
 
-    # Fallback: an explicit bare directory right in `base_cwd` if it exists on disk.
+    # Fallback: an explicit bare directory right in `base_cwd` if it exists outside named roots.
+    root_paths = {r for _, r in roots}
     cwd_direct = (base_cwd / normalized_rel).resolve()
-    if cwd_direct.exists():
+    if cwd_direct.exists() and cwd_direct not in root_paths:
         return [("explicit", d, None) for d in _expand_knowledge_target(cwd_direct, raw_spec)]
 
     searched = ", ".join(str(r) for _, r in roots) or str(base_cwd)
     raise ValueError(
-        f"Knowledge base {raw_spec!r} was not found under configured knowledge_bases directories ({searched})."
+        f"Knowledge package {raw_spec!r} was not found under configured knowledge directories ({searched})."
     )
+
+
+def _has_nested_leaf_knowledge_dir(directory: Path) -> bool:
+    try:
+        children = sorted(directory.iterdir(), key=lambda p: p.name)
+    except OSError:
+        return False
+    for child in children:
+        if (
+            not child.is_dir()
+            or child.is_symlink()
+            or child.name.startswith(".")
+            or child.name in _SKIP_DIR_NAMES
+        ):
+            continue
+        if is_knowledge_tree_leaf_dir(child) or _has_nested_leaf_knowledge_dir(child):
+            return True
+    return False
 
 
 def _looks_like_single_package_dir(directory: Path) -> bool:
-    return (
-        is_knowledge_tree_leaf_dir(directory)
-        or (directory / KNOWLEDGE_KIND).is_dir()
-        or (directory / META_KNOWLEDGE_KIND).is_dir()
-    )
+    if is_knowledge_tree_leaf_dir(directory):
+        return True
+    if (directory / KNOWLEDGE_KIND).is_dir() or (directory / META_KNOWLEDGE_KIND).is_dir():
+        return not _has_nested_leaf_knowledge_dir(directory)
+    return False
 
 
 def _expand_knowledge_target(target: Path, raw_spec: str) -> list[Path]:
@@ -802,7 +853,7 @@ def _stat_mtime_ns(path: Path) -> int | None:
 def _inspect_validated_knowledge_leaf(leaf_dir: Path) -> tuple[int, int, str]:
     resolved_leaf = leaf_dir.resolve()
     is_immutable_builtin = any(
-        resolved_leaf.is_relative_to(b_root) for b_root in packaged_builtin_knowledge_bases_roots()
+        resolved_leaf.is_relative_to(b_root) for b_root in packaged_builtin_knowledge_roots()
     )
     cache_key: tuple[Path, int | None, int | None] | None = None
     if is_immutable_builtin:

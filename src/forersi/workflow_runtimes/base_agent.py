@@ -90,8 +90,8 @@ from forersi.workflow_runtimes.working_register import (
 
 if TYPE_CHECKING:
     from forersi.workflow_runtimes.base_workflow import BaseWorkflow
+    from forersi.workflow_runtimes.knowledge import SnapshottedKnowledgeBase
     from forersi.workflow_runtimes.knowledge_base import KnowledgeBase
-    from forersi.workflow_runtimes.knowledge_bases import SnapshottedKnowledgeBase
     from forersi.workflow_runtimes.skills import SnapshottedSkill
     from forersi.workflow_runtimes.workgroup import Workgroup
 
@@ -381,7 +381,7 @@ class BaseAgent:
         )
 
     def mounted_knowledge_base_directories(self) -> tuple[Path, ...]:
-        """Return physical `<session>/runtime/knowledge_bases/<slug>` directories mounted onto this member."""
+        """Return physical `<session>/runtime/knowledge/<slug>` directories mounted onto this member."""
         return tuple(kb.directory for kb in self.mounted_knowledge_bases())
 
     def seat_knowledge_base(self, base_kb: "KnowledgeBase") -> "KnowledgeBase":

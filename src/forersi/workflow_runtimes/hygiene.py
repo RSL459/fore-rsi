@@ -32,7 +32,6 @@ __all__ = [
 ]
 
 KNOWLEDGE_BASE_DIR_NAME = "knowledge_base"
-KNOWLEDGE_BASES_DIR_NAME = "knowledge_bases"
 EXCLUDED_WALK_DIRECTORIES: frozenset[str] = frozenset(
     {
         ".git",
@@ -148,9 +147,8 @@ def check_workflow_hygiene(
             except SyntaxError as error:
                 violations.append(f"`{rel_path}:{error.lineno}` Python SyntaxError: {error.msg}")
                 continue
-            in_knowledge_base = (
-                f"/{KNOWLEDGE_BASE_DIR_NAME}/" in f"/{rel_path}"
-                or f"/{KNOWLEDGE_BASES_DIR_NAME}/" in f"/{rel_path}"
+            in_knowledge_base = f"/{KNOWLEDGE_BASE_DIR_NAME}/" in f"/{rel_path}" or any(
+                file_path.is_relative_to(kb_root) for kb_root in checked_kb_roots
             )
             if not in_knowledge_base:
                 check_module_dunder_all_exports(rel_path, tree, violations=violations)
@@ -325,10 +323,10 @@ def discover_knowledge_base_roots(
     target_paths: Sequence[str | Path] | None,
     files: Sequence[Path],
 ) -> list[Path]:
-    """Find all non-template `knowledge_base/` roots and `knowledge_bases/<pkg>/` trees.
+    """Find all non-template `knowledge_base/` roots and `knowledge/<pkg>/` trees.
 
     Scans directory entries directly rather than inferring roots solely from `.py`/`.j2` files so
-    Markdown-only knowledge packages (under top-level `knowledge_bases/` or custom workflow
+    Markdown-only knowledge packages (under top-level `knowledge/` or custom workflow
     `knowledge_base/` directories) are always validated.
     """
     discovered: set[Path] = set()
@@ -341,16 +339,9 @@ def discover_knowledge_base_roots(
         record_kb_root(base_dir, rel_base=rel_base)
         for kb_dir in sorted(base_dir.rglob(KNOWLEDGE_BASE_DIR_NAME)):
             record_kb_root(kb_dir, rel_base=rel_base)
-        kbs_containers = [
-            *([base_dir] if base_dir.name == KNOWLEDGE_BASES_DIR_NAME else []),
-            *sorted(base_dir.rglob(KNOWLEDGE_BASES_DIR_NAME)),
-        ]
-        for container in kbs_containers:
-            if not container.is_dir() or has_excluded_directory(container, relative_to=rel_base):
-                continue
-            for index_file in sorted(container.rglob("index.md")):
-                if index_file.parent.name in ("knowledge", "meta-knowledge"):
-                    record_kb_root(index_file.parent.parent, rel_base=rel_base)
+        for index_file in sorted(base_dir.rglob("index.md")):
+            if index_file.parent.name in ("knowledge", "meta-knowledge"):
+                record_kb_root(index_file.parent.parent, rel_base=rel_base)
 
     if target_paths:
         for entry in target_paths:
