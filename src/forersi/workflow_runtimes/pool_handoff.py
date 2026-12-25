@@ -28,6 +28,7 @@ __all__ = [
     "build_task_pool_handoff_sections",
     "extract_recent_decision_ledger_lines",
     "extract_recent_operator_intent_lines",
+    "extract_recent_retired_ledger_entries",
 ]
 
 
@@ -160,32 +161,80 @@ def extract_recent_operator_intent_lines(intent_path: Path) -> list[str]:
     return []
 
 
+def _parse_ledger_header(head: str) -> tuple[str, str, str]:
+    """Split `'<id> <title> (<outcome>, <stamp>)'` into `(candidate_id, title, outcome)`."""
+    cand_id, _, rest = head.partition(" ")
+    cand_id = cand_id.strip()
+    rest = rest.strip()
+    if not rest.endswith(")"):
+        return cand_id, rest, ""
+    depth = 0
+    open_idx = -1
+    for idx in range(len(rest) - 1, -1, -1):
+        ch = rest[idx]
+        if ch == ")":
+            depth += 1
+        elif ch == "(":
+            depth -= 1
+            if depth == 0:
+                open_idx = idx
+                break
+    if open_idx == -1:
+        return cand_id, rest, ""
+    title = rest[:open_idx].strip()
+    meta = rest[open_idx + 1 : -1].strip()
+    outcome = meta.rsplit(",", 1)[0].strip() if "," in meta else meta
+    return cand_id, title, outcome
+
+
+def _parse_decision_ledger_entries(ledger_path: Path) -> list[tuple[str, str, str, str, str]]:
+    """Return `(candidate_id, title, outcome, details_text, formatted_line)` for ledger entries."""
+    if not ledger_path.is_file():
+        return []
+    parsed: list[tuple[str, str, str, str, str]] = []
+    with suppress(OSError):
+        raw = ledger_path.read_text(encoding="utf-8", errors="replace")
+        entries = [part.strip() for part in f"\n{raw}".split("\n## #")[1:] if part.strip()]
+        for entry in entries:
+            entry_lines = [row.strip() for row in entry.splitlines() if row.strip()]
+            if not entry_lines:
+                continue
+            head = " ".join(entry_lines[0].split())
+            cand_id, title, outcome = _parse_ledger_header(head)
+            details = [
+                " ".join(row.lstrip("- ").split())
+                for row in entry_lines[1:5]
+                if row.startswith("- ")
+            ]
+            details_text = " | ".join(details)
+            joined = f": {details_text}" if details_text else ""
+            parsed.append((cand_id, title, outcome, details_text, f"- #{head}{joined}"))
+    return parsed
+
+
 def extract_recent_decision_ledger_lines(
     ledger_path: Path,
     *,
     max_entries: int = 8,
 ) -> tuple[list[str], set[str]]:
     """Return `(summary_lines, covered_candidate_ids)` from tail entries of `decision_ledger.md`."""
-    lines: list[str] = []
-    covered_ids: set[str] = set()
-    if not ledger_path.is_file():
-        return lines, covered_ids
-    with suppress(OSError):
-        raw = ledger_path.read_text(encoding="utf-8", errors="replace")
-        entries = [part.strip() for part in f"\n{raw}".split("\n## #")[1:] if part.strip()]
-        for entry in entries[-max_entries:]:
-            entry_lines = [row.strip() for row in entry.splitlines() if row.strip()]
-            if not entry_lines:
-                continue
-            head = " ".join(entry_lines[0].split())
-            cand_token = head.split()[0].strip()
-            if cand_token:
-                covered_ids.add(cand_token)
-            details = [
-                " ".join(row.lstrip("- ").split())
-                for row in entry_lines[1:5]
-                if row.startswith("- ")
-            ]
-            joined = f": {' | '.join(details)}" if details else ""
-            lines.append(f"- #{head}{joined}")
+    entries = _parse_decision_ledger_entries(ledger_path)[-max_entries:]
+    lines = [formatted for _, _, _, _, formatted in entries]
+    covered_ids = {cand_id for cand_id, _, _, _, _ in entries if cand_id}
     return lines, covered_ids
+
+
+def extract_recent_retired_ledger_entries(
+    ledger_path: Path,
+    *,
+    max_entries: int = 6,
+) -> list[tuple[str, str, str, str]]:
+    """Return tail `(candidate_id, title, rationale, formatted_line)` for retired/rejected entries."""
+    retired = [
+        (cand_id, title, details_text, formatted)
+        for cand_id, title, outcome, details_text, formatted in _parse_decision_ledger_entries(
+            ledger_path
+        )
+        if outcome.lower().startswith(("retired", "rejected"))
+    ]
+    return retired[-max_entries:]

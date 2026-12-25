@@ -16,7 +16,6 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
 from forersi.workflow_runtimes.state_graph import StateGraph, StepSpec
-from forersi.workflow_runtimes.turn1_briefing import DeadEndAutopsy
 
 from .checkpoint import EvaluationMode, NextAction, TargetProfileStudyMode
 
@@ -295,7 +294,6 @@ class ExplorerSlot:
     ) = None
     pending_conclusion: PendingConclusionSubmission | None = None
     latest_working_mode_reflection: str = ""
-    dead_ends: list[DeadEndAutopsy] = field(default_factory=list)
 
     def is_waiting_externally_at(self, step: ExplorerStep | None = None) -> bool:
         """Return `True` when bound to an in-flight candidate at an external wait `step`."""

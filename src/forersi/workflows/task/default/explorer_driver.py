@@ -53,6 +53,10 @@ from forersi.workflow_runtimes.exploration_pool import (
 )
 from forersi.workflow_runtimes.knowledge_base import validate_knowledge_tree
 from forersi.workflow_runtimes.member_state_snapshot import sync_workflow_sidebar_panes
+from forersi.workflow_runtimes.pool_handoff import (
+    extract_recent_decision_ledger_lines,
+    extract_recent_retired_ledger_entries,
+)
 from forersi.workflow_runtimes.session_monitor import (
     count_settled_candidates_behind_external_reference,
     read_active_explorer_slot_count,
@@ -1268,11 +1272,6 @@ class ExplorerPoolDriver:
                 "Live `#0` vs `mature` frontier scoreboard (`frontier_brief.md`)",
                 2200,
             ),
-            (
-                decision_ledger_file_path(wf.session_directory),
-                "Session decision & falsification ledger (`decision_ledger.md`)",
-                1600,
-            ),
         ):
             if excerpt := read_bounded_excerpt(doc_path, max_chars=limit):
                 facts.append(
@@ -1281,6 +1280,18 @@ class ExplorerPoolDriver:
                         fact=f"{label}:\n{excerpt}",
                     )
                 )
+        ledger_path = decision_ledger_file_path(wf.session_directory)
+        ledger_tail, _ = extract_recent_decision_ledger_lines(ledger_path, max_entries=8)
+        if ledger_tail:
+            facts.append(
+                VerifiedFact(
+                    source=str(ledger_path.resolve()),
+                    fact=(
+                        "Recent session decision & falsification ledger (`decision_ledger.md`):\n"
+                        + "\n".join(ledger_tail)
+                    ),
+                )
+            )
         if catalog := wf.comparison_catalog_summary():
             facts.append(
                 VerifiedFact(
@@ -1291,9 +1302,10 @@ class ExplorerPoolDriver:
                     ),
                 )
             )
-        dead_ends = list(slot.dead_ends[-6:])
-        if latest_autopsy is not None and latest_autopsy not in dead_ends:
+        dead_ends: list[DeadEndAutopsy] = []
+        if latest_autopsy is not None:
             dead_ends.append(latest_autopsy)
+        seen_dead_keys: set[tuple[str, str]] = set()
         for settled_item in reversed(wf.exploration_pool.list()):
             if len(dead_ends) >= 6:
                 break
@@ -1304,6 +1316,9 @@ class ExplorerPoolDriver:
                 and settled_item.branch_stop_reason
             ):
                 route = f"#{settled_item.exploration_id} ({settled_item.name})"
+                seen_dead_keys.add(
+                    (settled_item.exploration_id, " ".join(settled_item.name.split()).lower())
+                )
                 if not any(d.attempted_route == route for d in dead_ends):
                     patch_file = wf.exploration_pool.item_file(
                         settled_item.exploration_id,
@@ -1317,6 +1332,24 @@ class ExplorerPoolDriver:
                             archived_patch_path=str(patch_file) if patch_file.is_file() else None,
                         )
                     )
+        if len(dead_ends) < 6:
+            for cand_id, title, rationale, _ in reversed(
+                extract_recent_retired_ledger_entries(ledger_path, max_entries=10)
+            ):
+                if len(dead_ends) >= 6:
+                    break
+                if (cand_id, title.lower()) in seen_dead_keys:
+                    continue
+                route = f"#{cand_id} ({title})" if title else f"#{cand_id}"
+                if any(d.attempted_route == route for d in dead_ends):
+                    continue
+                dead_ends.append(
+                    DeadEndAutopsy(
+                        attempted_route=route,
+                        physical_falsification=(rationale or route)[:400],
+                        archived_patch_path=None,
+                    )
+                )
         stops = list(rev.task_submission.constraints.stop_conditions) if rev is not None else []
         return Turn1Briefing(
             kind="kick",
@@ -2011,7 +2044,6 @@ class ExplorerPoolDriver:
             physical_falsification=verdict.reason,
             archived_patch_path=str(patch_path) if patch_path.is_file() else None,
         )
-        slot.dead_ends.append(autopsy)
         briefing = self.build_slot_depoisoned_briefing(
             slot,
             reason=verdict.reason,
@@ -2376,12 +2408,12 @@ class ExplorerPoolDriver:
                         status="retired",
                         branch_stop_reason=f"Watchdog circuit-breaker respawn: {kick.directive.reason}",
                     )
-                    slot.dead_ends.append(
-                        DeadEndAutopsy(
-                            attempted_route=f"#{eid} ({item.name})",
-                            physical_falsification=kick.directive.reason,
-                            archived_patch_path=kick.directive.archive_patch_path,
-                        )
+                    append_decision_ledger_entry(
+                        self.workflow.session_directory,
+                        candidate_id=eid,
+                        title=item.name,
+                        outcome="retired (watchdog respawn)",
+                        rationale=kick.directive.reason,
                     )
             if preserve_in_place:
                 target = (

@@ -33,6 +33,7 @@ from forersi.workflow_runtimes.exploration_pool import (
     ExplorationPool,
     collect_workspace_code_footprint,
 )
+from forersi.workflow_runtimes.pool_handoff import extract_recent_retired_ledger_entries
 from forersi.workflow_runtimes.shared_docs import (
     SHARED_DIR_NAME,
     count_cached_corpus_entries,
@@ -615,6 +616,7 @@ def collect_pool_register_state(
 ) -> tuple[list[str], list[str], Path | None]:
     """Collect recent falsified dead ends, code footprint lines, and the active workspace path."""
     dead_ends: list[str] = []
+    seen_dead_keys: set[tuple[str, str]] = set()
     for item in reversed(items):
         if (
             item.exploration_id
@@ -624,9 +626,21 @@ def collect_pool_register_state(
         ):
             why = (item.branch_stop_reason or item.analysis_summary or "").strip()
             dead_ends.append(f"- `#{item.exploration_id}` ({item.name}): {why}")
+            seen_dead_keys.add((item.exploration_id, " ".join(item.name.split()).lower()))
             if len(dead_ends) >= 5:
                 break
     dead_ends.reverse()
+    if len(dead_ends) < 5:
+        prior_dead_ends = [
+            formatted
+            for cand_id, title, _, formatted in extract_recent_retired_ledger_entries(
+                session_dir / SHARED_DIR_NAME / "decision_ledger.md",
+                max_entries=10,
+            )
+            if (cand_id, title.lower()) not in seen_dead_keys
+        ]
+        if prior_dead_ends:
+            dead_ends = prior_dead_ends[-(5 - len(dead_ends)) :] + dead_ends
 
     baseline_item = next((it for it in items if it.exploration_id == BASELINE_ID), None)
     baseline_lines: int | None = None

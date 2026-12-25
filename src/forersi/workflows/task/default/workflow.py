@@ -95,7 +95,6 @@ from forersi.workflow_runtimes.task_state import (
     read_reference_landmarks,
 )
 from forersi.workflow_runtimes.turn1_briefing import (
-    DeadEndAutopsy,
     KickDirective,
     Turn1Briefing,
     VerifiedFact,
@@ -2186,12 +2185,12 @@ class TaskDefaultWorkflow(TaskPoolWorkflow):
                             status="retired",
                             branch_stop_reason=f"Watchdog circuit-breaker respawn: {reason}",
                         )
-                        slot.dead_ends.append(
-                            DeadEndAutopsy(
-                                attempted_route=f"#{eid} ({item.name})",
-                                physical_falsification=reason,
-                                archived_patch_path=archive_patch,
-                            )
+                        append_decision_ledger_entry(
+                            self.session_directory,
+                            candidate_id=eid,
+                            title=item.name,
+                            outcome="retired (watchdog respawn)",
+                            rationale=reason,
                         )
                 slot.active_item_id = None
                 slot.pending_conclusion = None
