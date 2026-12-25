@@ -5,8 +5,8 @@
 
 from __future__ import annotations
 
-from collections import Counter
-from collections.abc import Sequence
+from collections import Counter, defaultdict
+from collections.abc import Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,6 +19,7 @@ from forersi.agent_runtimes.usage import (
 )
 from forersi.utils.paths import write_private_text
 from forersi.utils.text import contains_cjk
+from forersi.workflow_runtimes.experiment_report import ExperimentMetricResult
 from forersi.workflow_runtimes.exploration_pool import (
     ACTIVE_EXPLORATION_STATUSES,
     EXPLORATION_RECORD_FILENAME,
@@ -58,13 +59,16 @@ from forersi.workflow_runtimes.workspace_provisioning import (
 from . import (
     BASELINE_ID,
     CatalogMetricEntry,
+    ComparisonKey,
     compact_report_cell,
+    comparison_key,
     compute_ancestors_map,
     format_catalog_external_anchor_clauses,
     format_catalog_metric_value,
     format_catalog_unbeaten_streak,
     parse_catalog_entries,
     resolve_catalog_leader_ids,
+    resolve_parent_metric_anchors,
 )
 from .frontier_lineage import (
     MAX_FRONTIER_ACTIVE_ITEMS,
@@ -91,6 +95,7 @@ MAX_FRONTIER_UNMERGED_LEAVES = 16
 MAX_FRONTIER_REFERENCE_LEADERS = 12
 MAX_FRONTIER_SYNTHESIS_ATTEMPTS = 16
 MAX_FRONTIER_KNOWLEDGE_ENTRIES = 16
+_MAX_FRONTIER_PROXY_CONDITIONS = 6
 
 
 @dataclass(frozen=True, slots=True)
@@ -225,6 +230,11 @@ def write_frontier_brief(
         is_zh=is_zh,
     )
     shared_lines = render_shared_infrastructure_lines(directory, is_zh=is_zh)
+    proxy_lines = _render_proxy_transfer_lines(
+        resolved_items,
+        items_by_id=items_by_id,
+        is_zh=is_zh,
+    )
 
     rendered_text = ""
     for profile in build_brief_budget_profiles():
@@ -247,6 +257,8 @@ def write_frontier_brief(
                 is_zh=is_zh,
             )
         )
+        if proxy_lines and profile.include_synthesis:
+            lines.extend(proxy_lines)
         lines.extend(
             render_frontier_lineage_graph(
                 resolved_items,
@@ -534,6 +546,177 @@ def render_brief_catalog_lines(
             if is_zh
             else f"- ({omitted_metrics} more metrics omitted; see `report.md` and `explorations/lineage.sqlite3`.)"
         )
+    lines.append("")
+    return lines
+
+
+def _resolve_baseline_anchor(
+    measurement: ExperimentMetricResult,
+    key: ComparisonKey,
+    baseline_values: Mapping[ComparisonKey, float],
+) -> float | None:
+    """Return `#0`'s numeric value for `key`, preferring same-run `#0` controls over stored `#0` rows."""
+    for parent in measurement.parents:
+        if parent.exploration_id == BASELINE_ID:
+            return float(parent.value)
+    return baseline_values.get(key)
+
+
+def _compare_metric_group_to_anchor(
+    item: ExplorationItem,
+    measurements_by_key: Mapping[ComparisonKey, ExperimentMetricResult],
+    *,
+    items_by_id: Mapping[str, ExplorationItem],
+    baseline_values: Mapping[ComparisonKey, float],
+    is_reference: bool,
+) -> str | None:
+    """Classify a node's measured group as `'improved'`, `'regressed'`, or `'flat'` vs strongest parent/`#0`."""
+    any_improved = False
+    any_regressed = False
+    any_compared = False
+    for key, measurement in measurements_by_key.items():
+        if measurement.value is None:
+            continue
+        parent_summary = resolve_parent_metric_anchors(
+            item,
+            key,
+            items_by_id,
+            same_run_controls=measurement.parents,
+            allow_reference=is_reference,
+            candidate_is_reference=is_reference,
+        )
+        anchor = (
+            parent_summary.strongest_parent.value
+            if parent_summary.strongest_parent is not None
+            else _resolve_baseline_anchor(measurement, key, baseline_values)
+        )
+        if anchor is None:
+            continue
+        any_compared = True
+        delta = (
+            float(measurement.value) - anchor
+            if key[3] == "higher"
+            else anchor - float(measurement.value)
+        )
+        tol = max(1e-12, abs(anchor) * 1e-9)
+        if delta > tol:
+            any_improved = True
+        elif delta < -tol:
+            any_regressed = True
+    if not any_compared:
+        return None
+    if any_regressed:
+        return "regressed"
+    if any_improved:
+        return "improved"
+    return "flat"
+
+
+def _render_proxy_transfer_lines(
+    items: Sequence[ExplorationItem],
+    *,
+    items_by_id: Mapping[str, ExplorationItem],
+    is_zh: bool,
+) -> list[str]:
+    """Summarize factual `reference` proxy-condition reuse counts and paired `valid` transfer outcomes."""
+    baseline_item = items_by_id.get(BASELINE_ID)
+    baseline_values: dict[ComparisonKey, float] = {}
+    if baseline_item is not None:
+        for stage in baseline_item.prior_stage_evaluations:
+            for m in stage.measurements:
+                if m.status in ("valid", "reference") and m.value is not None:
+                    baseline_values[comparison_key(m)] = float(m.value)
+        for m in baseline_item.measurements:
+            if m.status in ("valid", "reference") and m.value is not None:
+                baseline_values[comparison_key(m)] = float(m.value)
+
+    nodes_by_cond: dict[str, set[str]] = defaultdict(set)
+    runs_by_cond: Counter[str] = Counter()
+    transfer_by_cond: dict[str, Counter[str]] = defaultdict(Counter)
+
+    for item in items:
+        eid = item.exploration_id
+        if not eid or eid == BASELINE_ID:
+            continue
+        stage_groups = [
+            *(stage.measurements for stage in item.prior_stage_evaluations),
+            item.measurements,
+        ]
+        ref_by_cond: dict[str, dict[ComparisonKey, ExperimentMetricResult]] = defaultdict(dict)
+        valid_by_key: dict[ComparisonKey, ExperimentMetricResult] = {}
+        for group in stage_groups:
+            seen_conds_in_stage: set[str] = set()
+            for m in group:
+                if m.value is None:
+                    continue
+                key = comparison_key(m)
+                if m.status == "reference":
+                    ref_by_cond[m.condition][key] = m
+                    seen_conds_in_stage.add(m.condition)
+                elif m.status == "valid":
+                    valid_by_key[key] = m
+            for cond in seen_conds_in_stage:
+                nodes_by_cond[cond].add(eid)
+                runs_by_cond[cond] += 1
+
+        if not ref_by_cond or not valid_by_key:
+            continue
+        valid_verdict = _compare_metric_group_to_anchor(
+            item,
+            valid_by_key,
+            items_by_id=items_by_id,
+            baseline_values=baseline_values,
+            is_reference=False,
+        )
+        if valid_verdict is None:
+            continue
+        for cond, cond_refs in ref_by_cond.items():
+            ref_verdict = _compare_metric_group_to_anchor(
+                item,
+                cond_refs,
+                items_by_id=items_by_id,
+                baseline_values=baseline_values,
+                is_reference=True,
+            )
+            if ref_verdict == "improved":
+                transfer_by_cond[cond][valid_verdict] += 1
+
+    if not nodes_by_cond:
+        return []
+
+    ranked_conds = sorted(
+        nodes_by_cond,
+        key=lambda cond: (-len(nodes_by_cond[cond]), -runs_by_cond[cond], cond),
+    )[:_MAX_FRONTIER_PROXY_CONDITIONS]
+    lines = [
+        "## 代理评估复用与全量转正对照" if is_zh else "## Proxy Evaluation Reuse & Transfer",
+        "",
+    ]
+    for cond in ranked_conds:
+        n_nodes = len(nodes_by_cond[cond])
+        n_runs = runs_by_cond[cond]
+        counts = transfer_by_cond.get(cond)
+        total_paired = sum(counts.values()) if counts else 0
+        if is_zh:
+            run_clause = f"（{n_runs} 次）" if n_runs > n_nodes else ""
+            if total_paired > 0 and counts is not None:
+                transfer_clause = (
+                    f"；代理涨分后转 `valid` {total_paired} 个 -> "
+                    f"{counts['improved']} 涨、{counts['flat']} 平、{counts['regressed']} 跌"
+                )
+            else:
+                transfer_clause = "；尚无代理涨分后的 `valid` 转正对照"
+            lines.append(f"- `{cond}`：已评估 {n_nodes} 个节点{run_clause}{transfer_clause}")
+        else:
+            run_clause = f" ({n_runs} runs)" if n_runs > n_nodes else ""
+            if total_paired > 0 and counts is not None:
+                transfer_clause = (
+                    f"; after proxy gains, {total_paired} ran `valid` -> "
+                    f"{counts['improved']} improved, {counts['flat']} flat, {counts['regressed']} regressed"
+                )
+            else:
+                transfer_clause = "; no paired `valid` check after proxy gains yet"
+            lines.append(f"- `{cond}`: {n_nodes} node(s) evaluated{run_clause}{transfer_clause}")
     lines.append("")
     return lines
 
