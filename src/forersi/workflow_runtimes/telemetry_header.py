@@ -901,10 +901,12 @@ def _load_session_telemetry_context(
     """Load `ExplorationPool`, usage, merged budget, landmarks, and workflow capabilities once."""
     resolved = session_directory.expanduser().resolve()
     pool: ExplorationPool | None = None
+    res_items: tuple[ExplorationItem, ...] = tuple(items) if items is not None else ()
     if (resolved / pool_mod.EXPLORATIONS_DIR_NAME / pool_mod.EXPLORATION_DB_FILENAME).is_file():
         with suppress(OSError, sqlite3.Error, ValueError):
             pool = ExplorationPool(resolved, read_only=True)
-    res_items = tuple(items) if items is not None else (tuple(pool.list()) if pool else ())
+            if items is None:
+                res_items = tuple(pool.list())
     by_id = {it.exploration_id: it for it in res_items if it.exploration_id is not None}
     settled = tuple(
         it

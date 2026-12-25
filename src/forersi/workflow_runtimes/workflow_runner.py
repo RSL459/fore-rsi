@@ -1459,7 +1459,7 @@ class WorkflowRunner:
                 continue
             owned_cleanup_targets.append(target_dir)
             if (target_dir / EXPLORATIONS_DIR_NAME / EXPLORATION_DB_FILENAME).is_file():
-                with suppress(OSError, ValueError):
+                with suppress(OSError, sqlite3.Error, ValueError):
                     for item in ExplorationPool(target_dir, read_only=True).list():
                         if item.code_workspace_path:
                             common = resolve_git_common_dir(Path(item.code_workspace_path))

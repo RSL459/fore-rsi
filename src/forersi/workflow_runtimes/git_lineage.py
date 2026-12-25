@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import tempfile
 import threading
@@ -687,7 +688,10 @@ def snapshot_portable_git_lineage(session_root: Path) -> None:
 
     from forersi.workflow_runtimes.exploration_pool import ExplorationPool
 
-    with acquire_session_lineage_lock(resolved_session), suppress(OSError, ValueError):
+    with (
+        acquire_session_lineage_lock(resolved_session),
+        suppress(OSError, sqlite3.Error, ValueError),
+    ):
         pool = ExplorationPool(resolved_session, read_only=True)
         items = pool.list()
         if not items:

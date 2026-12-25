@@ -1407,10 +1407,10 @@ def collect_target_accessible_directories(
         effective_pool is None
         and (resolved_target / EXPLORATIONS_DIR_NAME / EXPLORATION_DB_FILENAME).is_file()
     ):
-        with suppress(OSError, ValueError):
+        with suppress(OSError, sqlite3.Error, ValueError):
             effective_pool = ExplorationPool(resolved_target, read_only=True)
     if effective_pool is not None:
-        with suppress(OSError, ValueError):
+        with suppress(OSError, sqlite3.Error, ValueError):
             for item in effective_pool.list():
                 if not item.code_workspace_path:
                     continue
