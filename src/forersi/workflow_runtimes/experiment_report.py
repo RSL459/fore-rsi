@@ -69,8 +69,10 @@ class MetricTarget(BaseModel):
             "the fast-screen `reference` baseline; `evaluation_mode='full'` aligns to canonical "
             "full baselines), bounded by the targeted sub-component's measured cost or loss share "
             "in `target_profile.md`, diagnostic outputs (`shared/findings.json`), or `<5-15s` "
-            "probes (omit on baseline #0; bugfix or parity-decoupling nodes state honest expected "
-            "post-fix or parity values)."
+            "probes (omit on baseline #0; bugfix, parity-decoupling, or first-generation "
+            "higher-ceiling / blind-spot-complementary stepping-stone nodes state honest expected "
+            "post-fix, parity, or initial global values alongside the slice/activation gain to "
+            "verify in artifacts/)."
         ),
     )
 
